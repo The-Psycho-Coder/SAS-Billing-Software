@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeDatabase, getDatabase, initializeDatabase } from './database'
 import { createDatabaseBackup, restoreDatabaseBackup, validateBackup } from './backup-service'
 import * as service from './billing-service'
 import { importWorkbook } from './import-service'
-import type { BusinessSettings } from '../shared/types'
+import type { BusinessSettings, PdfExportOptions, PrintPageOptions } from '../shared/types'
 
 const isDevelopment = !app.isPackaged
 
@@ -96,6 +97,78 @@ function registerHandlers(): void {
   })
   ipcMain.handle('data:import-workbook', () => importWorkbook())
   ipcMain.handle('data:export', () => service.exportAllData())
+  ipcMain.handle('print:save-pdf', async (event, options: PdfExportOptions) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) throw new Error('Active window not found')
+    const safeName = (options?.filename || 'SAS-Document.pdf').replace(/[<>:"/\\|?*]+/g, '-')
+    const defaultName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`
+    const pdf = await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      landscape: Boolean(options?.landscape),
+      preferCSSPageSize: true,
+    })
+    const selected = await dialog.showSaveDialog(win, {
+      title: 'Export PDF',
+      defaultPath: join(app.getPath('documents'), defaultName),
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    })
+    if (selected.canceled || !selected.filePath) return null
+    writeFileSync(selected.filePath, pdf)
+    return selected.filePath
+  })
+  ipcMain.handle('print:preview-pdf', async (event, options: PdfExportOptions) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) throw new Error('Active window not found')
+    const safeName = (options?.filename || 'SAS-Preview.pdf').replace(/[<>:"/\\|?*]+/g, '-')
+    const defaultName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`
+    const pdf = await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      landscape: Boolean(options?.landscape),
+      preferCSSPageSize: true,
+    })
+    const tempPath = join(tmpdir(), `${Date.now()}-${defaultName}`)
+    writeFileSync(tempPath, pdf)
+    const openError = await shell.openPath(tempPath)
+    if (openError) throw new Error(openError)
+    return tempPath
+  })
+  ipcMain.handle('print:open-path', async (_event, targetPath: string) => {
+    if (!targetPath) return ''
+    return shell.openPath(targetPath)
+  })
+  ipcMain.handle('print:printers', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return []
+    const printers = await win.webContents.getPrintersAsync()
+    return printers.map((printer, index) => ({
+      name: printer.name,
+      displayName: printer.displayName || printer.name,
+      isDefault: Boolean((printer as { isDefault?: boolean }).isDefault ?? index === 0),
+    }))
+  })
+  ipcMain.handle('print:system', async (event, options?: PrintPageOptions) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) throw new Error('Active window not found')
+    return new Promise<boolean>((resolve, reject) => {
+      win.webContents.print(
+        {
+          silent: Boolean(options?.silent),
+          printBackground: true,
+          deviceName: options?.deviceName || undefined,
+          landscape: Boolean(options?.landscape),
+        },
+        (success, failureReason) => {
+          if (!success && failureReason && failureReason !== 'cancelled') {
+            reject(new Error(failureReason))
+            return
+          }
+          resolve(success)
+        },
+      )
+    })
+  })
 }
 
 app.whenReady().then(() => {

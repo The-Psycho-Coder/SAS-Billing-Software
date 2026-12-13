@@ -21,6 +21,11 @@ const api: SasApi = {
   restoreBackup: () => ipcRenderer.invoke('data:restore'),
   importWorkbook: () => ipcRenderer.invoke('data:import-workbook'),
   exportData: () => ipcRenderer.invoke('data:export'),
+  savePdf: (options) => ipcRenderer.invoke('print:save-pdf', options),
+  previewPdf: (options) => ipcRenderer.invoke('print:preview-pdf', options),
+  openPath: (path) => ipcRenderer.invoke('print:open-path', path),
+  getPrinters: () => ipcRenderer.invoke('print:printers'),
+  printPage: (options) => ipcRenderer.invoke('print:system', options),
 }
 
 contextBridge.exposeInMainWorld('sas', api)

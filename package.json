@@ -1,6 +1,6 @@
 {
   "name": "sas-billing",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "private": true,
   "author": "SAS",
   "description": "Offline-first billing and receivables management for SAS",
@@ -46,7 +46,7 @@
     "icon": "build/sas-billing-icon.ico",
     "directories": { "output": "release" },
     "files": ["out/**/*", "build/sas-billing-icon.png", "package.json"],
-    "win": { "target": "nsis", "artifactName": "SAS-Billing-Setup-${version}.${ext}" },
+    "win": { "target": "nsis", "artifactName": "SAS Billing Tool 3.0.${ext}" },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,

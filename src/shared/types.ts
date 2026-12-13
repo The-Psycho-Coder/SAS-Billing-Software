@@ -124,6 +124,23 @@ export interface CustomerHistory {
   openingBalance: number
 }
 
+export interface PrinterInfo {
+  name: string
+  displayName: string
+  isDefault: boolean
+}
+
+export interface PdfExportOptions {
+  filename: string
+  landscape?: boolean
+}
+
+export interface PrintPageOptions {
+  deviceName?: string
+  silent?: boolean
+  landscape?: boolean
+}
+
 export interface SasApi {
   dashboard(): Promise<DashboardData>
   customers(search?: string): Promise<Customer[]>
@@ -144,4 +161,9 @@ export interface SasApi {
   restoreBackup(): Promise<string | null>
   importWorkbook(): Promise<{ customers: number; invoices: number; receipts: number }>
   exportData(): Promise<unknown>
+  savePdf(options: PdfExportOptions): Promise<string | null>
+  previewPdf(options: PdfExportOptions): Promise<string>
+  openPath(path: string): Promise<string>
+  getPrinters(): Promise<PrinterInfo[]>
+  printPage(options?: PrintPageOptions): Promise<boolean>
 }

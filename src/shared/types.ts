@@ -154,6 +154,7 @@ export interface SasApi {
   invoices(filters?: SalesFilters): Promise<Invoice[]>
   invoice(id: number): Promise<Invoice>
   saveInvoice(input: InvoiceInput): Promise<Invoice>
+  recentItems(): Promise<string[]>
   receipts(): Promise<Receipt[]>
   saveReceipt(input: ReceiptInput): Promise<Receipt>
   statement(customerId: number, from?: string, to?: string): Promise<StatementEntry[]>

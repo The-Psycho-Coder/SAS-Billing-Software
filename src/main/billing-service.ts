@@ -139,6 +139,10 @@ export function getInvoice(id: number): Invoice {
   return invoiceById(id)
 }
 
+export function recentItemNames(): string[] {
+  return invoicesRepository.recentItemNames()
+}
+
 export function saveInvoice(input: InvoiceInput): Invoice {
   const data = invoiceSchema.parse(input)
   const db = getDatabase()

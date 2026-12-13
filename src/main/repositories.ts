@@ -81,6 +81,19 @@ export class InvoiceRepository {
     return getDatabase().prepare('SELECT id, item_name AS itemName, quantity, unit, rate, amount FROM invoice_items WHERE invoice_id = ? ORDER BY id')
       .all(invoiceId) as InvoiceItem[]
   }
+
+  recentItemNames(): string[] {
+    const rows = getDatabase().prepare(`
+      SELECT MIN(ii.item_name) AS itemName
+      FROM invoice_items ii
+      JOIN invoices i ON i.id = ii.invoice_id
+      WHERE i.deleted_at IS NULL AND TRIM(ii.item_name) <> ''
+      GROUP BY LOWER(TRIM(ii.item_name))
+      ORDER BY MAX(ii.id) DESC
+      LIMIT 50
+    `).all() as { itemName: string }[]
+    return rows.map((r) => r.itemName)
+  }
 }
 
 export class ReceiptRepository {

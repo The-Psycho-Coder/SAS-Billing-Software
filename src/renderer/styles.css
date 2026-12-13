@@ -157,8 +157,18 @@ h1 { color: #111f35; letter-spacing: -.45px; font-size: 29px; line-height: 1.15;
 .loading-state { padding: 100px 0; display: flex; justify-content: center; align-items: center; gap: 12px; color: #64748b; font-size: 13.5px; font-weight: 600; }
 .spinner { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid #dce5f2; border-top-color: var(--blue); animation: spin .75s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.page-footer { display: flex; justify-content: space-between; color: #7f8ea3; font-size: 11px; font-weight: 500; padding: 24px 2px 8px; }
-.page-footer span:last-child { display: flex; align-items: center; gap: 6px; color: #5b6d85; font-weight: 600; }
+.page-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; color: #7f8ea3; font-size: 11px; font-weight: 500; padding: 26px 2px 10px; }
+.page-footer > span:last-child { display: flex; align-items: center; gap: 6px; color: #5b6d85; font-weight: 600; }
+.made-with-love {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13.5px; font-weight: 500; color: #475569;
+  background: #fff; border: 1px solid var(--line); border-radius: 999px;
+  padding: 5px 15px; box-shadow: 0 2px 8px rgba(20, 39, 67, .04);
+}
+.made-with-love strong {
+  font-family: "Georgia", "Palatino Linotype", "Book Antiqua", Cambria, serif;
+  font-size: 15px; font-weight: 800; letter-spacing: .35px; color: #142743;
+}
 
 /* Dashboard Cards */
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }

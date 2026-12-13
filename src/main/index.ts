@@ -79,6 +79,7 @@ function registerHandlers(): void {
   ipcMain.handle('invoices:list', (_event, filters) => service.listInvoices(filters))
   ipcMain.handle('invoices:get', (_event, id: number) => service.getInvoice(id))
   ipcMain.handle('invoices:save', (_event, input) => service.saveInvoice(input))
+  ipcMain.handle('invoices:recent-items', () => service.recentItemNames())
   ipcMain.handle('receipts:list', () => service.listReceipts())
   ipcMain.handle('receipts:save', (_event, input) => service.saveReceipt(input))
   ipcMain.handle('statement', (_event, id: number, from?: string, to?: string) => service.getStatement(id, from, to))

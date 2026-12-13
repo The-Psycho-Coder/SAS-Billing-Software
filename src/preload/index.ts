@@ -11,6 +11,7 @@ const api: SasApi = {
   invoices: (filters) => ipcRenderer.invoke('invoices:list', filters),
   invoice: (id) => ipcRenderer.invoke('invoices:get', id),
   saveInvoice: (input) => ipcRenderer.invoke('invoices:save', input),
+  recentItems: () => ipcRenderer.invoke('invoices:recent-items'),
   receipts: () => ipcRenderer.invoke('receipts:list'),
   saveReceipt: (input) => ipcRenderer.invoke('receipts:save', input),
   statement: (customerId, from, to) => ipcRenderer.invoke('statement', customerId, from, to),

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle, ArrowDown, ArrowDownLeft, ArrowLeftRight, ArrowUp, ArrowUpDown, BarChart3,
   Bell, BookOpen, BriefcaseBusiness, Check, ChevronDown, ChevronRight, CircleHelp, Command,
-  Database, Download, ExternalLink, Eye, FileDown, FilePlus2, FileSpreadsheet, FileText,
+  Database, Download, ExternalLink, Eye, FileDown, FilePlus2, FileSpreadsheet, FileText, Heart,
   LayoutDashboard, Menu, Pencil, Plus, Printer, Search, Settings, ShieldCheck, Trash2, Upload,
   Users, Wallet, X,
 } from 'lucide-react'
@@ -32,7 +32,6 @@ interface ToastState {
 }
 
 const DRAFT_STORAGE_KEY = 'sas-invoice-draft'
-const RECENT_ITEMS_KEY = 'sas-recent-items'
 
 const today = () => {
   const date = new Date()
@@ -131,31 +130,6 @@ function readSavedDraft(): InvoiceInput | null {
   }
 }
 
-function readRecentItems(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_ITEMS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function rememberItems(items: InvoiceItemInput[]): void {
-  const existing = readRecentItems()
-  const merged = new Set<string>()
-  for (const item of items) {
-    const clean = item.itemName.trim()
-    if (clean) merged.add(clean)
-  }
-  for (const name of existing) {
-    if (merged.size >= 80) break
-    merged.add(name)
-  }
-  localStorage.setItem(RECENT_ITEMS_KEY, JSON.stringify([...merged]))
-}
-
 function numberToIndianWords(amount: number): string {
   const rounded = Math.round((amount || 0) * 100)
   const rupees = Math.floor(rounded / 100)
@@ -233,7 +207,7 @@ function App() {
   const [navOpen, setNavOpen] = useState(true)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showAlerts, setShowAlerts] = useState(false)
-  const [recentItems, setRecentItems] = useState<string[]>(() => readRecentItems())
+  const [recentItems, setRecentItems] = useState<string[]>([])
   const [now, setNow] = useState<Date>(() => new Date())
 
   const showToast = useCallback((message: string, actionLabel?: string, onAction?: () => void) => {
@@ -241,6 +215,7 @@ function App() {
   }, [])
 
   useEffect(() => {
+    localStorage.removeItem('sas-recent-items')
     const timer = window.setInterval(() => setNow(new Date()), 15_000)
     return () => window.clearInterval(timer)
   }, [])
@@ -271,14 +246,15 @@ function App() {
   const refresh = async () => {
     setError('')
     try {
-      const [dash, customerRows, invoiceRows, receiptRows, business] = await Promise.all([
-        window.sas.dashboard(), window.sas.customers(), window.sas.invoices(), window.sas.receipts(), window.sas.settings(),
+      const [dash, customerRows, invoiceRows, receiptRows, business, itemSuggestions] = await Promise.all([
+        window.sas.dashboard(), window.sas.customers(), window.sas.invoices(), window.sas.receipts(), window.sas.settings(), window.sas.recentItems(),
       ])
       setDashboard(dash)
       setCustomers(customerRows)
       setInvoices(invoiceRows)
       setReceipts(receiptRows)
       setSettings(business)
+      setRecentItems(itemSuggestions)
       if (statementCustomerId) {
         await loadStatementFor(statementCustomerId, statementFrom, statementTo, customerRows)
       }
@@ -650,7 +626,13 @@ function App() {
               )}
             </>
           )}
-          <footer className="page-footer"><span>© {new Date().getFullYear()} {businessName} · All data stays on this device</span><span><ShieldCheck size={14} /> Secure local database</span></footer>
+          <footer className="page-footer">
+            <span>© {new Date().getFullYear()} {businessName} · All data stays on this device</span>
+            <span className="made-with-love">
+              Made with <Heart size={15} fill="#dc2626" color="#dc2626" aria-label="love" /> by <strong>Kush Raval</strong>
+            </span>
+            <span><ShieldCheck size={14} /> Secure local database</span>
+          </footer>
         </section>
       </main>
 
@@ -737,8 +719,6 @@ function App() {
                 notes: value.notes,
               }
               let saved = await window.sas.saveInvoice(payload)
-              rememberItems(payload.items)
-              setRecentItems(readRecentItems())
               if (!value.id && instantPayment !== 'None' && saved.outstanding > 0) {
                 await window.sas.saveReceipt({
                   invoiceId: saved.id,

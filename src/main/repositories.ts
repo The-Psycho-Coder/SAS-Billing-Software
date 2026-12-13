@@ -19,11 +19,12 @@ export interface InvoiceRow {
   total_amount: number
   received_amount: number
   notes: string
+  created_at: string
 }
 
 const invoiceSelect = `
   SELECT i.id, i.customer_id, c.party_name, c.address, c.mobile, c.gst_number,
-    i.invoice_number, i.financial_year, i.invoice_date, i.total_amount, i.notes,
+    i.invoice_number, i.financial_year, i.invoice_date, i.total_amount, i.notes, i.created_at,
     COALESCE(SUM(r.amount), 0) AS received_amount
   FROM invoices i JOIN customers c ON c.id = i.customer_id AND c.deleted_at IS NULL
   LEFT JOIN receipts r ON r.invoice_id = i.id

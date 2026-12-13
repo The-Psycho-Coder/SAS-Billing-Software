@@ -56,6 +56,7 @@ export interface Invoice {
   outstanding: number
   status: InvoiceStatus
   notes: string
+  createdAt?: string
   items: InvoiceItem[]
 }
 
@@ -107,6 +108,8 @@ export interface BusinessSettings {
   businessGst: string
   thankYouNote: string
   logoData: string
+  directorName: string
+  directorImage: string
 }
 
 export interface DashboardData {
@@ -157,12 +160,14 @@ export interface SasApi {
   settings(): Promise<BusinessSettings>
   saveSettings(settings: BusinessSettings): Promise<void>
   chooseLogo(): Promise<string | null>
+  chooseDirectorImage(): Promise<string | null>
   backup(): Promise<string | null>
   restoreBackup(): Promise<string | null>
   importWorkbook(): Promise<{ customers: number; invoices: number; receipts: number }>
   exportData(): Promise<unknown>
   savePdf(options: PdfExportOptions): Promise<string | null>
   previewPdf(options: PdfExportOptions): Promise<string>
+  openPrintPreviewWindow(options: PdfExportOptions): Promise<void>
   openPath(path: string): Promise<string>
   getPrinters(): Promise<PrinterInfo[]>
   printPage(options?: PrintPageOptions): Promise<boolean>

@@ -83,6 +83,7 @@ function mapInvoice(row: InvoiceRow, items: InvoiceItem[] = []): Invoice {
     outstanding,
     status,
     notes: row.notes,
+    createdAt: row.created_at,
     items,
   }
 }
@@ -270,7 +271,9 @@ export function dashboard(): DashboardData {
     todaySales: sales.total,
     outstanding: money(outstanding.total),
     customerCount: customerCount.count,
-    totalCollection: (db.prepare('SELECT COALESCE(SUM(amount),0) AS total FROM receipts').get() as { total: number }).total,
+    totalCollection: (db.prepare(`SELECT COALESCE(SUM(r.amount),0) AS total FROM receipts r
+      JOIN invoices i ON i.id=r.invoice_id JOIN customers c ON c.id=i.customer_id
+      WHERE i.deleted_at IS NULL AND c.deleted_at IS NULL`).get() as { total: number }).total,
     recentInvoices: listInvoices().slice(0, 5),
     recentReceipts: listReceipts().slice(0, 5),
   }
@@ -285,6 +288,8 @@ export function getSettings(): BusinessSettings {
     businessGst: values.get('businessGst') ?? '',
     thankYouNote: values.get('thankYouNote') ?? 'Thank you for your business.',
     logoData: values.get('logoData') || '/sas-logo.png',
+    directorName: values.get('directorName') ?? 'Vipul Raval',
+    directorImage: values.get('directorImage') || '/director-photo.jpg',
   }
 }
 

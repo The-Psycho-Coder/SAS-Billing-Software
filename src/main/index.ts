@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeDatabase, getDatabase, initializeDatabase } from './database'
@@ -38,6 +38,37 @@ function createWindow(): void {
   })
 }
 
+async function chooseImageDataUrl(title: string): Promise<string | null> {
+  const chosen = await dialog.showOpenDialog({
+    title,
+    properties: ['openFile'],
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+  })
+  if (chosen.canceled || !chosen.filePaths[0]) return null
+  const file = chosen.filePaths[0]
+  const extension = file.split('.').pop()?.toLowerCase()
+  const mime = extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : 'image/png'
+  return `data:${mime};base64,${readFileSync(file).toString('base64')}`
+}
+
+function normalizePdfFilename(filename?: string): string {
+  const safeName = (filename || 'SAS-Document.pdf').replace(/[<>:"/\\|?*]+/g, '-')
+  return safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`
+}
+
+async function renderPdfBuffer(sender: Electron.WebContents, options?: PdfExportOptions): Promise<{ win: BrowserWindow; pdf: Buffer; defaultName: string }> {
+  const win = BrowserWindow.fromWebContents(sender)
+  if (!win) throw new Error('Active window not found')
+  const defaultName = normalizePdfFilename(options?.filename)
+  const pdf = await win.webContents.printToPDF({
+    printBackground: true,
+    pageSize: 'A4',
+    landscape: Boolean(options?.landscape),
+    preferCSSPageSize: true,
+  })
+  return { win, pdf, defaultName }
+}
+
 function registerHandlers(): void {
   ipcMain.handle('dashboard', () => service.dashboard())
   ipcMain.handle('customers:list', (_event, search?: string) => service.listCustomers(search))
@@ -53,18 +84,8 @@ function registerHandlers(): void {
   ipcMain.handle('statement', (_event, id: number, from?: string, to?: string) => service.getStatement(id, from, to))
   ipcMain.handle('settings:get', () => service.getSettings())
   ipcMain.handle('settings:save', (_event, settings: BusinessSettings) => service.saveSettings(settings))
-  ipcMain.handle('settings:choose-logo', async () => {
-    const chosen = await dialog.showOpenDialog({
-      title: 'Select SAS company logo',
-      properties: ['openFile'],
-      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-    })
-    if (chosen.canceled || !chosen.filePaths[0]) return null
-    const file = chosen.filePaths[0]
-    const extension = file.split('.').pop()?.toLowerCase()
-    const mime = extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : 'image/png'
-    return `data:${mime};base64,${readFileSync(file).toString('base64')}`
-  })
+  ipcMain.handle('settings:choose-logo', () => chooseImageDataUrl('Select SAS company logo'))
+  ipcMain.handle('settings:choose-director-image', () => chooseImageDataUrl('Select Director photo'))
   ipcMain.handle('data:backup', async () => {
     const selected = await dialog.showSaveDialog({
       title: 'Back up SAS billing database',
@@ -98,16 +119,7 @@ function registerHandlers(): void {
   ipcMain.handle('data:import-workbook', () => importWorkbook())
   ipcMain.handle('data:export', () => service.exportAllData())
   ipcMain.handle('print:save-pdf', async (event, options: PdfExportOptions) => {
-    const win = BrowserWindow.fromWebContents(event.sender)
-    if (!win) throw new Error('Active window not found')
-    const safeName = (options?.filename || 'SAS-Document.pdf').replace(/[<>:"/\\|?*]+/g, '-')
-    const defaultName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`
-    const pdf = await win.webContents.printToPDF({
-      printBackground: true,
-      pageSize: 'A4',
-      landscape: Boolean(options?.landscape),
-      preferCSSPageSize: true,
-    })
+    const { win, pdf, defaultName } = await renderPdfBuffer(event.sender, options)
     const selected = await dialog.showSaveDialog(win, {
       title: 'Export PDF',
       defaultPath: join(app.getPath('documents'), defaultName),
@@ -118,21 +130,33 @@ function registerHandlers(): void {
     return selected.filePath
   })
   ipcMain.handle('print:preview-pdf', async (event, options: PdfExportOptions) => {
-    const win = BrowserWindow.fromWebContents(event.sender)
-    if (!win) throw new Error('Active window not found')
-    const safeName = (options?.filename || 'SAS-Preview.pdf').replace(/[<>:"/\\|?*]+/g, '-')
-    const defaultName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`
-    const pdf = await win.webContents.printToPDF({
-      printBackground: true,
-      pageSize: 'A4',
-      landscape: Boolean(options?.landscape),
-      preferCSSPageSize: true,
-    })
+    const { pdf, defaultName } = await renderPdfBuffer(event.sender, options)
     const tempPath = join(tmpdir(), `${Date.now()}-${defaultName}`)
     writeFileSync(tempPath, pdf)
     const openError = await shell.openPath(tempPath)
     if (openError) throw new Error(openError)
     return tempPath
+  })
+  ipcMain.handle('print:open-preview-window', async (event, options: PdfExportOptions) => {
+    const { win, pdf, defaultName } = await renderPdfBuffer(event.sender, options)
+    const tempPath = join(tmpdir(), `SAS-Preview-${Date.now()}-${defaultName}`)
+    writeFileSync(tempPath, pdf)
+    const previewWin = new BrowserWindow({
+      width: 1040,
+      height: 840,
+      title: `Print Preview — ${defaultName}`,
+      icon: join(__dirname, '../../build/sas-billing-icon.png'),
+      parent: win,
+      autoHideMenuBar: true,
+      webPreferences: {
+        plugins: true,
+        sandbox: true,
+      },
+    })
+    previewWin.on('closed', () => {
+      try { unlinkSync(tempPath) } catch { /* temp cleanup */ }
+    })
+    await previewWin.loadFile(tempPath)
   })
   ipcMain.handle('print:open-path', async (_event, targetPath: string) => {
     if (!targetPath) return ''

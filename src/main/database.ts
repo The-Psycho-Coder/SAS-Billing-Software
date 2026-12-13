@@ -85,7 +85,9 @@ export function initializeDatabase(): void {
       ('businessMobile', ''),
       ('businessGst', ''),
       ('thankYouNote', 'Thank you for your business.'),
-      ('logoData', '/sas-logo.png');
+      ('logoData', '/sas-logo.png'),
+      ('directorName', 'Vipul Raval'),
+      ('directorImage', '/director-photo.jpg');
     INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
   `)
 }

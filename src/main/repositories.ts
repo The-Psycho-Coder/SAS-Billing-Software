@@ -1,0 +1,115 @@
+import { getDatabase } from './database'
+import type { BusinessSettings, Customer, InvoiceItem, Receipt, SalesFilters } from '../shared/types'
+
+export interface CustomerTotals extends Customer {
+  totalInvoiced: number
+  totalReceived: number
+}
+
+export interface InvoiceRow {
+  id: number
+  customer_id: number
+  party_name: string
+  address: string
+  mobile: string
+  gst_number: string
+  invoice_number: number
+  financial_year: string
+  invoice_date: string
+  total_amount: number
+  received_amount: number
+  notes: string
+}
+
+const invoiceSelect = `
+  SELECT i.id, i.customer_id, c.party_name, c.address, c.mobile, c.gst_number,
+    i.invoice_number, i.financial_year, i.invoice_date, i.total_amount, i.notes,
+    COALESCE(SUM(r.amount), 0) AS received_amount
+  FROM invoices i JOIN customers c ON c.id = i.customer_id AND c.deleted_at IS NULL
+  LEFT JOIN receipts r ON r.invoice_id = i.id
+`
+
+export class CustomerRepository {
+  list(search = ''): CustomerTotals[] {
+    const query = `%${search.trim()}%`
+    return getDatabase().prepare(`
+      SELECT c.id, c.party_name AS partyName, c.address, c.mobile, c.gst_number AS gstNumber,
+        c.opening_balance AS openingBalance, c.created_at AS createdAt,
+        COALESCE((SELECT SUM(i.total_amount) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0) AS totalInvoiced,
+        COALESCE((SELECT SUM(r.amount) FROM receipts r JOIN invoices i ON i.id=r.invoice_id WHERE i.customer_id=c.id AND i.deleted_at IS NULL),0) AS totalReceived,
+        (SELECT MAX(invoice_date) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL) AS lastInvoiceDate,
+        (SELECT MAX(r.receipt_date) FROM receipts r JOIN invoices i ON i.id=r.invoice_id WHERE i.customer_id=c.id AND i.deleted_at IS NULL) AS lastPaymentDate,
+        (SELECT COUNT(*) FROM invoices i WHERE i.customer_id=c.id AND i.deleted_at IS NULL) AS invoiceCount
+      FROM customers c WHERE c.deleted_at IS NULL AND (c.party_name LIKE ? OR c.mobile LIKE ?)
+      ORDER BY c.party_name COLLATE NOCASE
+    `).all(query, query) as CustomerTotals[]
+  }
+
+  isActive(id: number): boolean {
+    return Boolean(getDatabase().prepare('SELECT 1 FROM customers WHERE id=? AND deleted_at IS NULL').get(id))
+  }
+
+  markDeleted(id: number): number {
+    return getDatabase().prepare(`UPDATE customers SET deleted_at=datetime('now'), updated_at=datetime('now')
+      WHERE id=? AND deleted_at IS NULL`).run(id).changes
+  }
+
+  restore(id: number): number {
+    return getDatabase().prepare(`UPDATE customers SET deleted_at=NULL, updated_at=datetime('now')
+      WHERE id=? AND deleted_at IS NOT NULL`).run(id).changes
+  }
+}
+
+export class InvoiceRepository {
+  list(filters: SalesFilters): InvoiceRow[] {
+    const where: string[] = ['i.deleted_at IS NULL']
+    const params: unknown[] = []
+    if (filters.from) { where.push('i.invoice_date >= ?'); params.push(filters.from) }
+    if (filters.to) { where.push('i.invoice_date <= ?'); params.push(filters.to) }
+    if (filters.customerId) { where.push('i.customer_id = ?'); params.push(filters.customerId) }
+    if (filters.financialYear) { where.push('i.financial_year = ?'); params.push(filters.financialYear) }
+    return getDatabase().prepare(`${invoiceSelect} WHERE ${where.join(' AND ')} GROUP BY i.id ORDER BY i.invoice_date DESC, i.invoice_number DESC`)
+      .all(...params) as InvoiceRow[]
+  }
+
+  find(id: number): InvoiceRow | undefined {
+    return getDatabase().prepare(`${invoiceSelect} WHERE i.id = ? AND i.deleted_at IS NULL GROUP BY i.id`).get(id) as InvoiceRow | undefined
+  }
+
+  items(invoiceId: number): InvoiceItem[] {
+    return getDatabase().prepare('SELECT id, item_name AS itemName, quantity, unit, rate, amount FROM invoice_items WHERE invoice_id = ? ORDER BY id')
+      .all(invoiceId) as InvoiceItem[]
+  }
+}
+
+export class ReceiptRepository {
+  list(): Receipt[] {
+    return getDatabase().prepare(`
+      SELECT r.id, r.receipt_number AS receiptNumber, r.financial_year AS financialYear,
+        r.receipt_date AS receiptDate, r.invoice_id AS invoiceId, i.invoice_number AS invoiceNumber,
+        c.party_name AS partyName, r.amount, r.method, r.reference, r.remarks
+      FROM receipts r JOIN invoices i ON i.id=r.invoice_id JOIN customers c ON c.id=i.customer_id
+      WHERE i.deleted_at IS NULL AND c.deleted_at IS NULL ORDER BY r.receipt_date DESC, r.id DESC
+    `).all() as Receipt[]
+  }
+}
+
+export class SettingsRepository {
+  read(): Map<string, string> {
+    const rows = getDatabase().prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[]
+    return new Map(rows.map(({ key, value }) => [key, value]))
+  }
+
+  save(settings: BusinessSettings): void {
+    const insert = getDatabase().prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    const transaction = getDatabase().transaction(() => {
+      Object.entries(settings).forEach(([key, value]) => insert.run(key, value))
+    })
+    transaction()
+  }
+}
+
+export const customersRepository = new CustomerRepository()
+export const invoicesRepository = new InvoiceRepository()
+export const receiptsRepository = new ReceiptRepository()
+export const settingsRepository = new SettingsRepository()

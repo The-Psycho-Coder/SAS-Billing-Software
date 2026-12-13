@@ -1,0 +1,26 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { SasApi } from '../shared/types'
+
+const api: SasApi = {
+  dashboard: () => ipcRenderer.invoke('dashboard'),
+  customers: (search) => ipcRenderer.invoke('customers:list', search),
+  saveCustomer: (input) => ipcRenderer.invoke('customers:save', input),
+  deleteCustomer: (id) => ipcRenderer.invoke('customers:delete', id),
+  restoreCustomer: (id) => ipcRenderer.invoke('customers:restore', id),
+  customerHistory: (id) => ipcRenderer.invoke('customers:history', id),
+  invoices: (filters) => ipcRenderer.invoke('invoices:list', filters),
+  invoice: (id) => ipcRenderer.invoke('invoices:get', id),
+  saveInvoice: (input) => ipcRenderer.invoke('invoices:save', input),
+  receipts: () => ipcRenderer.invoke('receipts:list'),
+  saveReceipt: (input) => ipcRenderer.invoke('receipts:save', input),
+  statement: (customerId, from, to) => ipcRenderer.invoke('statement', customerId, from, to),
+  settings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  chooseLogo: () => ipcRenderer.invoke('settings:choose-logo'),
+  backup: () => ipcRenderer.invoke('data:backup'),
+  restoreBackup: () => ipcRenderer.invoke('data:restore'),
+  importWorkbook: () => ipcRenderer.invoke('data:import-workbook'),
+  exportData: () => ipcRenderer.invoke('data:export'),
+}
+
+contextBridge.exposeInMainWorld('sas', api)

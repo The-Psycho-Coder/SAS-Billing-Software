@@ -60,6 +60,23 @@ const receiptSchema = z.object({
   reference: z.string().trim().max(100),
   remarks: z.string().trim().max(500),
 })
+const safeImageValueSchema = z.string().max(8_000_000).refine(
+  (value) => !value
+    || value.startsWith('./')
+    || value.startsWith('/')
+    || /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(value),
+  'Image must be a valid PNG, JPG, or WebP asset',
+)
+const settingsSchema = z.object({
+  businessName: z.string().trim().max(150),
+  businessAddress: z.string().trim().max(500),
+  businessMobile: z.string().trim().max(30),
+  businessGst: z.string().trim().max(20),
+  thankYouNote: z.string().trim().max(250),
+  logoData: safeImageValueSchema,
+  directorName: z.string().trim().max(100),
+  directorImage: safeImageValueSchema,
+})
 
 const money = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100
 const fyFor = (date: string): string => {
@@ -118,6 +135,9 @@ export function saveCustomer(input: CustomerInput): Customer {
   const data = customerSchema.parse(input)
   const db = getDatabase()
   const transact = db.transaction(() => {
+    const duplicate = db.prepare('SELECT id FROM customers WHERE party_name=? COLLATE NOCASE AND deleted_at IS NULL AND id<>?')
+      .get(data.partyName, data.id ?? 0) as { id: number } | undefined
+    if (duplicate) throw new Error(`A customer named "${data.partyName}" already exists`)
     if (data.id) {
       if (!customersRepository.isActive(data.id)) throw new Error('Customer not found')
       db.prepare(`UPDATE customers SET party_name=?, address=?, mobile=?, gst_number=?, opening_balance=?, updated_at=datetime('now') WHERE id=?`)
@@ -431,19 +451,27 @@ export function dashboard(): DashboardData {
 export function getSettings(): BusinessSettings {
   const values = settingsRepository.read()
   return {
-    businessName: values.get('businessName') ?? 'Koshadhyaksha',
+    businessName: values.get('businessName')?.trim() || 'Koshadhyaksha',
     businessAddress: values.get('businessAddress') ?? '',
     businessMobile: values.get('businessMobile') ?? '',
     businessGst: values.get('businessGst') ?? '',
-    thankYouNote: values.get('thankYouNote') ?? 'Thank you for your business.',
+    thankYouNote: values.get('thankYouNote')?.trim() || 'Thank you for your business.',
     logoData: values.get('logoData') || './koshadhyaksha-logo.png',
-    directorName: values.get('directorName') ?? 'Vipul Raval',
+    directorName: values.get('directorName')?.trim() || 'Vipul Raval',
     directorImage: values.get('directorImage') || './director-photo.jpg',
   }
 }
 
 export function saveSettings(settings: BusinessSettings): void {
-  settingsRepository.save(settings)
+  const parsed = settingsSchema.parse(settings)
+  settingsRepository.save({
+    ...parsed,
+    businessName: parsed.businessName || 'Koshadhyaksha',
+    thankYouNote: parsed.thankYouNote || 'Thank you for your business.',
+    logoData: parsed.logoData || './koshadhyaksha-logo.png',
+    directorName: parsed.directorName || 'Vipul Raval',
+    directorImage: parsed.directorImage || './director-photo.jpg',
+  })
 }
 
 export function exportAllData(): unknown {

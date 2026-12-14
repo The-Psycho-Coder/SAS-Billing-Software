@@ -352,7 +352,19 @@ function App() {
       setRecentItems(itemSuggestions)
       if (viewReceipt) {
         const refreshedReceipt = receiptRows.find((r) => r.id === viewReceipt.id)
-        if (refreshedReceipt) setViewReceipt(refreshedReceipt)
+        setViewReceipt(refreshedReceipt ?? null)
+      }
+      if (viewInvoice) {
+        if (invoiceRows.some((inv) => inv.id === viewInvoice.id)) {
+          try {
+            const refreshedInv = await window.sas.invoice(viewInvoice.id)
+            setViewInvoice(refreshedInv)
+          } catch {
+            setViewInvoice(null)
+          }
+        } else {
+          setViewInvoice(null)
+        }
       }
       if (statementCustomerId) {
         await loadStatementFor(statementCustomerId, statementFrom, statementTo, customerRows)
@@ -850,17 +862,38 @@ function App() {
                 <SettingsPage
                   settings={settings}
                   setSettings={setSettings}
-                  onSave={() => void run(() => window.sas.saveSettings(settings), 'Business settings saved.')}
+                  onSave={() => void run(() => window.sas.saveSettings({ ...settings, businessName: settings.businessName.trim() || 'Koshadhyaksha' }), 'Business settings saved.')}
                   onError={notifyError}
                   onImport={async () => {
                     try {
                       const result = await window.sas.importWorkbook()
-                      if (result.customers + result.invoices + result.receipts > 0) showToast(`Imported ${result.customers} customers, ${result.invoices} invoices and ${result.receipts} receipts.`)
+                      if (result.customers + result.invoices + result.receipts > 0) {
+                        showToast(`Imported ${result.customers} customers, ${result.invoices} invoices and ${result.receipts} receipts.`)
+                      } else {
+                        showToast('No new records imported — matching items were already present.')
+                      }
                       await refresh()
                     } catch (reason) { notifyError(reason) }
                   }}
                   onBackup={async () => { try { const path = await window.sas.backup(); if (path) showToast(`Backup saved to ${path}`) } catch (reason) { notifyError(reason) } }}
-                  onRestore={async () => { try { const recovery = await window.sas.restoreBackup(); if (recovery) { showToast(`Backup restored. Previous data saved as ${recovery}`); await refresh() } } catch (reason) { notifyError(reason) } }}
+                  onRestore={async () => {
+                    try {
+                      const recovery = await window.sas.restoreBackup()
+                      if (recovery) {
+                        setViewInvoice(null)
+                        setViewReceipt(null)
+                        setPrintReport(null)
+                        setHistory(null)
+                        setInvoiceDraft(null)
+                        setPendingDraftPrompt(null)
+                        setCustomerDraft(null)
+                        setProductDraft(null)
+                        clearSavedDraftStorage()
+                        showToast(`Backup restored. Previous data saved as ${recovery}`)
+                        await refresh()
+                      }
+                    } catch (reason) { notifyError(reason) }
+                  }}
                   onExport={async () => {
                     try {
                       const data = await window.sas.exportData()

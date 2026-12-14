@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -73,5 +73,25 @@ describe('SQLite backup and restore safety', () => {
 
     await expect(restoreDatabaseBackup(corrupt)).rejects.toThrow(/missing required tables/)
     expect(listCustomers().map((customer) => customer.partyName)).toEqual(['Keep this customer'])
+  })
+
+  it('cleans orphaned WAL/SHM sidecars and validates schema versions up to 4 cleanly', async () => {
+    saveCustomer(customerInput('Old live party'))
+    closeDatabase()
+    state.userData = sourceDirectory
+    initializeDatabase()
+    saveCustomer(customerInput('Source v4 party'))
+    const backup = join(sourceDirectory, 'v4-backup.sqlite')
+    await createDatabaseBackup(backup)
+    closeDatabase()
+
+    state.userData = originalDirectory
+    initializeDatabase()
+    // Simulate stray WAL/SHM sidecars next to the live file before restore
+    writeFileSync(join(originalDirectory, 'sas-billing.sqlite-wal'), 'stale-wal-bytes')
+    writeFileSync(join(originalDirectory, 'sas-billing.sqlite-shm'), 'stale-shm-bytes')
+    const recovery = await restoreDatabaseBackup(backup)
+    expect(existsSync(recovery)).toBe(true)
+    expect(listCustomers().map((c) => c.partyName)).toEqual(['Source v4 party'])
   })
 })

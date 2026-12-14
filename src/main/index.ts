@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type MenuItemConstructorOptions } from 'electron'
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { closeDatabase, getDatabase, initializeDatabase } from './database'
@@ -83,6 +83,31 @@ function createWindow(): void {
     if (url.startsWith('https://')) void shell.openExternal(url)
     return { action: 'deny' }
   })
+  window.webContents.on('will-navigate', (event, targetUrl) => {
+    const allowedDev = isDevelopment && process.env.ELECTRON_RENDERER_URL && targetUrl.startsWith(process.env.ELECTRON_RENDERER_URL)
+    if (!allowedDev && !targetUrl.startsWith('file://')) {
+      event.preventDefault()
+    }
+  })
+}
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+function detectImageMime(buffer: Buffer): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (buffer.length >= 8
+    && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+    && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) {
+    return 'image/png'
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (buffer.length >= 12
+    && buffer.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buffer.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return 'image/webp'
+  }
+  return null
 }
 
 async function chooseImageDataUrl(title: string): Promise<string | null> {
@@ -93,9 +118,15 @@ async function chooseImageDataUrl(title: string): Promise<string | null> {
   })
   if (chosen.canceled || !chosen.filePaths[0]) return null
   const file = chosen.filePaths[0]
-  const extension = file.split('.').pop()?.toLowerCase()
-  const mime = extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : 'image/png'
-  return `data:${mime};base64,${readFileSync(file).toString('base64')}`
+  if (statSync(file).size > MAX_IMAGE_BYTES) {
+    throw new Error('Selected image is larger than 5 MB. Please choose a smaller PNG, JPG, or WebP image.')
+  }
+  const bytes = readFileSync(file)
+  const mime = detectImageMime(bytes)
+  if (!mime) {
+    throw new Error('Selected file is not a valid PNG, JPG, or WebP image.')
+  }
+  return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
 function normalizePdfFilename(filename?: string): string {
@@ -213,7 +244,9 @@ function registerHandlers(): void {
     await previewWin.loadFile(tempPath)
   })
   ipcMain.handle('print:open-path', async (_event, targetPath: string) => {
-    if (!targetPath) return ''
+    if (typeof targetPath !== 'string' || !targetPath.toLowerCase().endsWith('.pdf') || !existsSync(targetPath)) {
+      return ''
+    }
     return shell.openPath(targetPath)
   })
   ipcMain.handle('print:printers', async (event) => {

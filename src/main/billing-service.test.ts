@@ -11,8 +11,9 @@ vi.mock('electron', () => ({
 
 import { closeDatabase, initializeDatabase } from './database'
 import {
-  dashboard, deleteCustomer, deleteProduct, getStatement, listCustomers, listInvoices, listProducts,
-  listSalesItemSummary, restoreCustomer, restoreProduct, saveCustomer, saveInvoice, saveProduct, saveProductsBulk, saveReceipt,
+  dashboard, deleteCustomer, deleteProduct, getSettings, getStatement, listCustomers, listInvoices, listProducts,
+  listSalesItemSummary, restoreCustomer, restoreProduct, saveCustomer, saveInvoice, saveProduct, saveProductsBulk,
+  saveReceipt, saveSettings,
 } from './billing-service'
 
 let directory = ''
@@ -221,5 +222,25 @@ describe('billing relationships', () => {
       totalQuantity: 3,
       totalRevenue: 600,
     })
+  })
+
+  it('prevents duplicate customer names with a clear error and validates settings fields', () => {
+    saveCustomer({
+      partyName: 'Shree Ganesh', address: '', mobile: '', gstNumber: '', openingBalance: 0,
+    })
+    expect(() => saveCustomer({
+      partyName: 'shree ganesh', address: '', mobile: '', gstNumber: '', openingBalance: 0,
+    })).toThrow(/already exists/)
+
+    expect(() => saveSettings({
+      ...getSettings(),
+      logoData: 'javascript:alert(1)',
+    })).toThrow(/valid PNG, JPG, or WebP/)
+
+    saveSettings({
+      ...getSettings(),
+      businessName: '   ',
+    })
+    expect(getSettings().businessName).toBe('Koshadhyaksha')
   })
 })

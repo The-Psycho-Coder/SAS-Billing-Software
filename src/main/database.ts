@@ -79,17 +79,44 @@ export function initializeDatabase(): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      unit TEXT NOT NULL DEFAULT 'Nos',
+      rate REAL NOT NULL DEFAULT 0 CHECK(rate >= 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      deleted_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS products_active_name
+      ON products(item_name COLLATE NOCASE) WHERE deleted_at IS NULL;
     INSERT OR IGNORE INTO settings(key, value) VALUES
-      ('businessName', 'SAS'),
-      ('businessAddress', 'Shop No. 8, Chitrakutdham Society, Maninagar, Ahmedabad - 380008'),
+      ('businessName', 'Koshadhyaksha'),
+      ('businessAddress', ''),
       ('businessMobile', ''),
       ('businessGst', ''),
       ('thankYouNote', 'Thank you for your business.'),
-      ('logoData', '/sas-logo.png'),
+      ('logoData', './koshadhyaksha-logo.png'),
       ('directorName', 'Vipul Raval'),
-      ('directorImage', '/director-photo.jpg');
+      ('directorImage', './director-photo.jpg');
     INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
+    INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
   `)
+
+  const hasV3 = database.prepare('SELECT 1 FROM schema_migrations WHERE version = 3').get()
+  if (!hasV3) {
+    database.prepare("UPDATE settings SET value='Koshadhyaksha' WHERE key='businessName' AND lower(trim(value)) IN ('sas', 'sas billing', '')").run()
+    database.prepare("UPDATE settings SET value='./koshadhyaksha-logo.png' WHERE key='logoData' AND value='/sas-logo.png'").run()
+    database.prepare('INSERT INTO schema_migrations(version) VALUES (3)').run()
+  }
+
+  const hasV4 = database.prepare('SELECT 1 FROM schema_migrations WHERE version = 4').get()
+  if (!hasV4) {
+    database.prepare("UPDATE settings SET value='./koshadhyaksha-logo.png' WHERE key='logoData' AND value IN ('/koshadhyaksha-logo.png', '/sas-logo.png')").run()
+    database.prepare("UPDATE settings SET value='./director-photo.jpg' WHERE key='directorImage' AND value='/director-photo.jpg'").run()
+    database.prepare('INSERT INTO schema_migrations(version) VALUES (4)').run()
+  }
 }
 
 export function closeDatabase(): void {

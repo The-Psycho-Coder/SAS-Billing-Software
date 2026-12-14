@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type MenuItemConstructorOptions } from 'electron'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,9 +6,55 @@ import { closeDatabase, getDatabase, initializeDatabase } from './database'
 import { createDatabaseBackup, restoreDatabaseBackup, validateBackup } from './backup-service'
 import * as service from './billing-service'
 import { importWorkbook } from './import-service'
-import type { BusinessSettings, PdfExportOptions, PrintPageOptions } from '../shared/types'
+import type { BusinessSettings, MenuAction, PdfExportOptions, PrintPageOptions } from '../shared/types'
 
 const isDevelopment = !app.isPackaged
+
+function buildAppMenu(win: BrowserWindow): Menu {
+  const send = (action: MenuAction) => {
+    if (!win.isDestroyed()) win.webContents.send('menu:action', action)
+  }
+  const viewSubmenu: MenuItemConstructorOptions[] = [
+    { role: 'zoomIn' },
+    { role: 'zoomOut' },
+    { role: 'resetZoom' },
+    { type: 'separator' },
+    { role: 'togglefullscreen' },
+  ]
+  if (isDevelopment) {
+    viewSubmenu.push({ type: 'separator' }, { role: 'reload' }, { role: 'toggleDevTools' })
+  }
+  const template: MenuItemConstructorOptions[] = [
+    {
+      label: 'Actions',
+      submenu: [
+        { label: 'New Invoice', accelerator: 'CmdOrCtrl+N', click: () => send('new-invoice') },
+        { label: 'Record Receipt', accelerator: 'CmdOrCtrl+Shift+R', click: () => send('new-receipt') },
+        { label: 'Add Customer', accelerator: 'CmdOrCtrl+Shift+C', click: () => send('new-customer') },
+        { type: 'separator' },
+        { label: 'Dashboard', accelerator: 'CmdOrCtrl+1', click: () => send('nav-dashboard') },
+        { label: 'Customers', accelerator: 'CmdOrCtrl+2', click: () => send('nav-customers') },
+        { label: 'Item Master', accelerator: 'CmdOrCtrl+3', click: () => send('nav-items') },
+        { label: 'Invoices', accelerator: 'CmdOrCtrl+4', click: () => send('nav-invoices') },
+        { label: 'Sales Register', accelerator: 'CmdOrCtrl+5', click: () => send('nav-sales') },
+        { label: 'Receipts', accelerator: 'CmdOrCtrl+6', click: () => send('nav-receipts') },
+        { label: 'Party Statement', accelerator: 'CmdOrCtrl+7', click: () => send('nav-statement') },
+        { label: 'Settings', accelerator: 'CmdOrCtrl+,', click: () => send('nav-settings') },
+        { type: 'separator' },
+        { label: 'Backup Database…', accelerator: 'CmdOrCtrl+B', click: () => send('backup') },
+        { label: 'Print / Export PDF', accelerator: 'CmdOrCtrl+P', click: () => send('print-active') },
+        { type: 'separator' },
+        { label: 'Minimize', role: 'minimize' },
+        { label: 'Exit', role: 'quit' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: viewSubmenu,
+    },
+  ]
+  return Menu.buildFromTemplate(template)
+}
 
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -17,8 +63,8 @@ function createWindow(): void {
     minWidth: 1050,
     minHeight: 700,
     backgroundColor: '#f5f7fb',
-    title: 'SAS Billing',
-    icon: join(__dirname, '../../build/sas-billing-icon.png'),
+    title: 'Koshadhyaksha',
+    icon: join(__dirname, '../../build/koshadhyaksha-icon.png'),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -26,6 +72,7 @@ function createWindow(): void {
       sandbox: true,
     },
   })
+  Menu.setApplicationMenu(buildAppMenu(window))
   if (isDevelopment && process.env.ELECTRON_RENDERER_URL) {
     void window.loadURL(process.env.ELECTRON_RENDERER_URL)
     window.webContents.openDevTools({ mode: 'detach' })
@@ -52,7 +99,7 @@ async function chooseImageDataUrl(title: string): Promise<string | null> {
 }
 
 function normalizePdfFilename(filename?: string): string {
-  const safeName = (filename || 'SAS-Document.pdf').replace(/[<>:"/\\|?*]+/g, '-')
+  const safeName = (filename || 'Koshadhyaksha-Document.pdf').replace(/[<>:"/\\|?*]+/g, '-')
   return safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`
 }
 
@@ -76,21 +123,27 @@ function registerHandlers(): void {
   ipcMain.handle('customers:delete', (_event, id: number) => service.deleteCustomer(id))
   ipcMain.handle('customers:restore', (_event, id: number) => service.restoreCustomer(id))
   ipcMain.handle('customers:history', (_event, id: number) => service.customerHistory(id))
+  ipcMain.handle('products:list', (_event, search?: string) => service.listProducts(search))
+  ipcMain.handle('products:save', (_event, input) => service.saveProduct(input))
+  ipcMain.handle('products:save-bulk', (_event, inputs, updateExisting?: boolean) => service.saveProductsBulk(inputs, updateExisting))
+  ipcMain.handle('products:delete', (_event, id: number) => service.deleteProduct(id))
+  ipcMain.handle('products:restore', (_event, id: number) => service.restoreProduct(id))
   ipcMain.handle('invoices:list', (_event, filters) => service.listInvoices(filters))
   ipcMain.handle('invoices:get', (_event, id: number) => service.getInvoice(id))
   ipcMain.handle('invoices:save', (_event, input) => service.saveInvoice(input))
   ipcMain.handle('invoices:recent-items', () => service.recentItemNames())
+  ipcMain.handle('sales:item-summary', (_event, filters) => service.listSalesItemSummary(filters))
   ipcMain.handle('receipts:list', () => service.listReceipts())
   ipcMain.handle('receipts:save', (_event, input) => service.saveReceipt(input))
   ipcMain.handle('statement', (_event, id: number, from?: string, to?: string) => service.getStatement(id, from, to))
   ipcMain.handle('settings:get', () => service.getSettings())
   ipcMain.handle('settings:save', (_event, settings: BusinessSettings) => service.saveSettings(settings))
-  ipcMain.handle('settings:choose-logo', () => chooseImageDataUrl('Select SAS company logo'))
+  ipcMain.handle('settings:choose-logo', () => chooseImageDataUrl('Select company logo'))
   ipcMain.handle('settings:choose-director-image', () => chooseImageDataUrl('Select Director photo'))
   ipcMain.handle('data:backup', async () => {
     const selected = await dialog.showSaveDialog({
-      title: 'Back up SAS billing database',
-      defaultPath: `SAS-Billing-Backup-${new Date().toISOString().slice(0, 10)}.sqlite`,
+      title: 'Back up Koshadhyaksha database',
+      defaultPath: `Koshadhyaksha-Backup-${new Date().toISOString().slice(0, 10)}.sqlite`,
       filters: [{ name: 'SQLite database', extensions: ['sqlite', 'db'] }],
     })
     if (selected.canceled || !selected.filePath) return null
@@ -99,7 +152,7 @@ function registerHandlers(): void {
   })
   ipcMain.handle('data:restore', async () => {
     const selected = await dialog.showOpenDialog({
-      title: 'Restore SAS billing database',
+      title: 'Restore Koshadhyaksha database',
       properties: ['openFile'],
       filters: [{ name: 'SQLite database', extensions: ['sqlite', 'db'] }],
     })
@@ -140,13 +193,13 @@ function registerHandlers(): void {
   })
   ipcMain.handle('print:open-preview-window', async (event, options: PdfExportOptions) => {
     const { win, pdf, defaultName } = await renderPdfBuffer(event.sender, options)
-    const tempPath = join(tmpdir(), `SAS-Preview-${Date.now()}-${defaultName}`)
+    const tempPath = join(tmpdir(), `Koshadhyaksha-Preview-${Date.now()}-${defaultName}`)
     writeFileSync(tempPath, pdf)
     const previewWin = new BrowserWindow({
       width: 1040,
       height: 840,
-      title: `Print Preview — ${defaultName}`,
-      icon: join(__dirname, '../../build/sas-billing-icon.png'),
+      title: `Print Preview — Koshadhyaksha (${defaultName})`,
+      icon: join(__dirname, '../../build/koshadhyaksha-icon.png'),
       parent: win,
       autoHideMenuBar: true,
       webPreferences: {

@@ -28,7 +28,7 @@ const asDate = (value: unknown): string => {
 }
 export async function importWorkbook(): Promise<{ customers: number; invoices: number; receipts: number }> {
   const selected = await dialog.showOpenDialog({
-    title: 'Import legacy SAS workbook',
+    title: 'Import Excel workbook',
     properties: ['openFile'],
     filters: [{ name: 'Excel workbooks', extensions: ['xlsm', 'xlsx'] }],
   })

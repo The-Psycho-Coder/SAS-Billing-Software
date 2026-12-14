@@ -1,19 +1,51 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle, ArrowDown, ArrowDownLeft, ArrowLeftRight, ArrowUp, ArrowUpDown, BarChart3,
-  Bell, BookOpen, BriefcaseBusiness, Check, ChevronDown, ChevronRight, CircleHelp, Command,
+  Bell, BookOpen, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, CircleHelp, Command,
   Database, Download, ExternalLink, Eye, FileDown, FilePlus2, FileSpreadsheet, FileText, Heart,
-  LayoutDashboard, Menu, Pencil, Plus, Printer, Search, Settings, ShieldCheck, Trash2, Upload,
+  LayoutDashboard, Package, Pencil, Plus, Printer, Search, Settings, ShieldCheck, Trash2, Upload,
   Users, Wallet, X,
 } from 'lucide-react'
 import { zipSync } from 'fflate'
 import type {
   BusinessSettings, Customer, CustomerHistory, CustomerInput, DashboardData, Invoice,
-  InvoiceInput, InvoiceItemInput, InvoiceStatus, PaymentMethod, PrinterInfo, Receipt,
-  SalesFilters, StatementEntry,
+  InvoiceInput, InvoiceItemInput, InvoiceStatus, MenuAction, PaymentMethod, PrinterInfo, Product,
+  ProductInput, Receipt, SalesFilters, SalesItemSummary, StatementEntry,
 } from '../shared/types'
+import { matchCatalogItems, type ItemSuggestion } from './item-matcher'
+import koshadhyakshaLogoUrl from './assets/koshadhyaksha-logo.png'
+import directorPhotoUrl from './assets/director-photo.jpg'
+import sasLogoUrl from './assets/sas-logo.png'
 
-type Page = 'Dashboard' | 'Customers' | 'Invoices' | 'Sales Register' | 'Receipts' | 'Party Statement' | 'Settings'
+const DEFAULT_LOGO_ASSET = './koshadhyaksha-logo.png'
+const DEFAULT_DIRECTOR_ASSET = './director-photo.jpg'
+
+function isDefaultLogoSetting(value: string | null | undefined): boolean {
+  const clean = value?.trim()
+  return !clean || clean === '/koshadhyaksha-logo.png' || clean === './koshadhyaksha-logo.png' || clean === 'koshadhyaksha-logo.png'
+}
+
+function isDefaultDirectorSetting(value: string | null | undefined): boolean {
+  const clean = value?.trim()
+  return !clean || clean === '/director-photo.jpg' || clean === './director-photo.jpg' || clean === 'director-photo.jpg'
+}
+
+function resolveAssetUrl(value: string | null | undefined, fallbackUrl: string): string {
+  const clean = value?.trim()
+  if (!clean) return fallbackUrl
+  if (clean === '/koshadhyaksha-logo.png' || clean === './koshadhyaksha-logo.png' || clean === 'koshadhyaksha-logo.png') {
+    return koshadhyakshaLogoUrl
+  }
+  if (clean === '/director-photo.jpg' || clean === './director-photo.jpg' || clean === 'director-photo.jpg') {
+    return directorPhotoUrl
+  }
+  if (clean === '/sas-logo.png' || clean === './sas-logo.png' || clean === 'sas-logo.png') {
+    return sasLogoUrl
+  }
+  return clean
+}
+
+type Page = 'Dashboard' | 'Customers' | 'Item Master' | 'Invoices' | 'Sales Register' | 'Receipts' | 'Party Statement' | 'Settings'
 type InstantPayment = 'None' | PaymentMethod
 type PrintReportData =
   | { kind: 'sales'; businessName: string; settings: BusinessSettings | null; invoices: Invoice[] }
@@ -31,7 +63,13 @@ interface ToastState {
   onAction?: () => void
 }
 
-const DRAFT_STORAGE_KEY = 'sas-invoice-draft'
+const DRAFT_STORAGE_KEY = 'koshadhyaksha-invoice-draft'
+const LEGACY_DRAFT_STORAGE_KEY = 'sas-invoice-draft'
+
+function clearSavedDraftStorage() {
+  localStorage.removeItem(DRAFT_STORAGE_KEY)
+  localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY)
+}
 
 const today = () => {
   const date = new Date()
@@ -62,6 +100,52 @@ const formatLocalTimestamp = (sqlUtc?: string): string => {
   }).format(parsed)
 }
 
+const formatLocalTimeOnly = (sqlUtc?: string): string => {
+  if (!sqlUtc) return ''
+  const iso = sqlUtc.includes('T') ? sqlUtc : `${sqlUtc.replace(' ', 'T')}Z`
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return new Intl.DateTimeFormat('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }).format(parsed)
+}
+
+const formatMonthLabel = (ym: string) => {
+  const [y, m] = ym.split('-').map(Number)
+  if (!y || !m) return ym
+  return new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' }).format(new Date(y, m - 1, 1))
+}
+
+const daysSinceDate = (isoDate: string): number => {
+  const current = new Date(`${today()}T00:00:00`)
+  const target = new Date(`${isoDate}T00:00:00`)
+  if (Number.isNaN(target.getTime())) return 0
+  return Math.max(0, Math.round((current.getTime() - target.getTime()) / 86_400_000))
+}
+
+const formatIsoDate = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+
+function presetDateRange(preset: 'all' | 'this-month' | 'last-month' | 'quarter' | 'this-fy'): { from: string; to: string } {
+  const nowDate = new Date()
+  const y = nowDate.getFullYear()
+  const m = nowDate.getMonth()
+  const todayStr = formatIsoDate(nowDate)
+  if (preset === 'this-month') {
+    return { from: formatIsoDate(new Date(y, m, 1)), to: todayStr }
+  }
+  if (preset === 'last-month') {
+    return { from: formatIsoDate(new Date(y, m - 1, 1)), to: formatIsoDate(new Date(y, m, 0)) }
+  }
+  if (preset === 'quarter') {
+    const qStartMonth = Math.floor(m / 3) * 3
+    return { from: formatIsoDate(new Date(y, qStartMonth, 1)), to: todayStr }
+  }
+  if (preset === 'this-fy') {
+    const fyStartYear = m >= 3 ? y : y - 1
+    return { from: `${fyStartYear}-04-01`, to: todayStr }
+  }
+  return { from: '', to: '' }
+}
+
 const initials = (name: string) => {
   const letters = name.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
   return letters || 'S'
@@ -77,13 +161,15 @@ const unitOptions = [
 ]
 
 const emptyCustomer: CustomerInput = { partyName: '', address: '', mobile: '', gstNumber: '', openingBalance: 0 }
+const emptyProduct: ProductInput = { itemName: '', category: '', unit: 'Nos', rate: 0 }
 
 const navigation: { name: Page; icon: typeof LayoutDashboard; group: string }[] = [
   { name: 'Dashboard', icon: LayoutDashboard, group: 'WORKSPACE' },
   { name: 'Customers', icon: Users, group: 'WORKSPACE' },
+  { name: 'Item Master', icon: Package, group: 'WORKSPACE' },
   { name: 'Invoices', icon: FileText, group: 'TRANSACTIONS' },
-  { name: 'Sales Register', icon: BarChart3, group: 'TRANSACTIONS' },
   { name: 'Receipts', icon: Wallet, group: 'TRANSACTIONS' },
+  { name: 'Sales Register', icon: BarChart3, group: 'REPORTS' },
   { name: 'Party Statement', icon: BookOpen, group: 'REPORTS' },
   { name: 'Settings', icon: Settings, group: 'SYSTEM' },
 ]
@@ -101,11 +187,11 @@ function hasMeaningfulDraft(draft: InvoiceInput): boolean {
 
 function readSavedDraft(): InvoiceInput | null {
   try {
-    const raw = localStorage.getItem(DRAFT_STORAGE_KEY)
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY) || localStorage.getItem(LEGACY_DRAFT_STORAGE_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<InvoiceInput> & { id?: number }
     if (!parsed || typeof parsed !== 'object' || parsed.id || !Array.isArray(parsed.items) || parsed.items.length === 0) {
-      localStorage.removeItem(DRAFT_STORAGE_KEY)
+      clearSavedDraftStorage()
       return null
     }
     const clean: InvoiceInput = {
@@ -120,12 +206,12 @@ function readSavedDraft(): InvoiceInput | null {
       })),
     }
     if (!hasMeaningfulDraft(clean)) {
-      localStorage.removeItem(DRAFT_STORAGE_KEY)
+      clearSavedDraftStorage()
       return null
     }
     return clean
   } catch {
-    localStorage.removeItem(DRAFT_STORAGE_KEY)
+    clearSavedDraftStorage()
     return null
   }
 }
@@ -175,6 +261,7 @@ function App() {
   const [page, setPage] = useState<Page>('Dashboard')
   const [dashboard, setDashboard] = useState<DashboardData | null>(null)
   const [customers, setCustomers] = useState<Customer[]>([])
+  const [products, setProducts] = useState<Product[]>([])
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [receipts, setReceipts] = useState<Receipt[]>([])
   const [settings, setSettings] = useState<BusinessSettings | null>(null)
@@ -184,16 +271,22 @@ function App() {
   const [savingModal, setSavingModal] = useState(false)
   const [toast, setToast] = useState<ToastState | null>(null)
   const [search, setSearch] = useState('')
+  const [productSearch, setProductSearch] = useState('')
+  const [productCategoryFilter, setProductCategoryFilter] = useState('')
   const [invoiceSearch, setInvoiceSearch] = useState('')
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<InvoiceStatus | ''>('')
   const [receiptSearch, setReceiptSearch] = useState('')
   const [filters, setFilters] = useState<SalesFilters>({})
+  const [salesItems, setSalesItems] = useState<SalesItemSummary[]>([])
   const [customerDraft, setCustomerDraft] = useState<CustomerInput | null>(null)
+  const [productDraft, setProductDraft] = useState<ProductInput | null>(null)
+  const [bulkProductModal, setBulkProductModal] = useState(false)
   const [invoiceDraft, setInvoiceDraft] = useState<InvoiceDraftState | null>(null)
   const [pendingDraftPrompt, setPendingDraftPrompt] = useState<InvoiceInput | null>(null)
   const [receiptInvoicePreset, setReceiptInvoicePreset] = useState<number | null>(null)
   const [receiptDraft, setReceiptDraft] = useState(false)
   const [viewInvoice, setViewInvoice] = useState<Invoice | null>(null)
+  const [viewReceipt, setViewReceipt] = useState<Receipt | null>(null)
   const [printDialogTarget, setPrintDialogTarget] = useState<{ filename: string; landscape?: boolean } | null>(null)
   const [history, setHistory] = useState<{ customer: Customer; data: CustomerHistory } | null>(null)
   const [statementCustomerId, setStatementCustomerId] = useState<number | ''>('')
@@ -204,6 +297,7 @@ function App() {
   const [printReport, setPrintReport] = useState<PrintReportData | null>(null)
   const closePrintReport = useCallback(() => setPrintReport(null), [])
   const [confirmDelete, setConfirmDelete] = useState<Customer | null>(null)
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null)
   const [navOpen, setNavOpen] = useState(true)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showAlerts, setShowAlerts] = useState(false)
@@ -246,15 +340,20 @@ function App() {
   const refresh = async () => {
     setError('')
     try {
-      const [dash, customerRows, invoiceRows, receiptRows, business, itemSuggestions] = await Promise.all([
-        window.sas.dashboard(), window.sas.customers(), window.sas.invoices(), window.sas.receipts(), window.sas.settings(), window.sas.recentItems(),
+      const [dash, customerRows, productRows, invoiceRows, receiptRows, business, itemSuggestions] = await Promise.all([
+        window.sas.dashboard(), window.sas.customers(), window.sas.products(), window.sas.invoices(), window.sas.receipts(), window.sas.settings(), window.sas.recentItems(),
       ])
       setDashboard(dash)
       setCustomers(customerRows)
+      setProducts(productRows)
       setInvoices(invoiceRows)
       setReceipts(receiptRows)
       setSettings(business)
       setRecentItems(itemSuggestions)
+      if (viewReceipt) {
+        const refreshedReceipt = receiptRows.find((r) => r.id === viewReceipt.id)
+        if (refreshedReceipt) setViewReceipt(refreshedReceipt)
+      }
       if (statementCustomerId) {
         await loadStatementFor(statementCustomerId, statementFrom, statementTo, customerRows)
       }
@@ -275,6 +374,19 @@ function App() {
   }
 
   useEffect(() => { void refresh() }, [])
+
+  useEffect(() => {
+    if (page !== 'Sales Register') return
+    if (filters.from && filters.to && filters.from > filters.to) {
+      setSalesItems([])
+      return
+    }
+    let active = true
+    void window.sas.salesItemSummary(filters)
+      .then((rows) => { if (active) setSalesItems(rows) })
+      .catch((reason) => { if (active) setError(errorText(reason)) })
+    return () => { active = false }
+  }, [page, filters, invoices])
 
   useEffect(() => {
     if (!statementCustomerId) {
@@ -299,7 +411,7 @@ function App() {
   useEffect(() => {
     if (!invoiceDraft || invoiceDraft.id) return
     if (!hasMeaningfulDraft(invoiceDraft)) {
-      localStorage.removeItem(DRAFT_STORAGE_KEY)
+      clearSavedDraftStorage()
       return
     }
     const timer = window.setTimeout(() => {
@@ -310,6 +422,7 @@ function App() {
         notes: invoiceDraft.notes,
       }
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload))
+      localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY)
     }, 350)
     return () => window.clearTimeout(timer)
   }, [invoiceDraft])
@@ -402,15 +515,98 @@ function App() {
     }
   }
 
-  const businessName = settings?.businessName || 'SAS'
+  const businessName = settings?.businessName || 'Koshadhyaksha'
   const directorName = settings?.directorName || 'Vipul Raval'
-  const directorImage = settings?.directorImage || '/director-photo.jpg'
+  const directorImage = resolveAssetUrl(settings?.directorImage, directorPhotoUrl)
+
+  const menuActionRef = useRef<(action: MenuAction) => void>(() => {})
+  menuActionRef.current = (action: MenuAction) => {
+    setShowAlerts(false)
+    setShowShortcuts(false)
+    switch (action) {
+      case 'new-invoice':
+        setPage('Invoices')
+        openNewInvoice()
+        break
+      case 'new-receipt':
+        setPage('Receipts')
+        openReceiptForInvoice()
+        break
+      case 'new-customer':
+        setPage('Customers')
+        setModalError('')
+        setCustomerDraft({ ...emptyCustomer })
+        break
+      case 'nav-dashboard':
+        setPage('Dashboard')
+        break
+      case 'nav-customers':
+        setPage('Customers')
+        break
+      case 'nav-items':
+        setPage('Item Master')
+        break
+      case 'nav-invoices':
+        setPage('Invoices')
+        break
+      case 'nav-sales':
+        setPage('Sales Register')
+        break
+      case 'nav-receipts':
+        setPage('Receipts')
+        break
+      case 'nav-statement':
+        setPage('Party Statement')
+        break
+      case 'nav-settings':
+        setPage('Settings')
+        break
+      case 'backup':
+        void (async () => {
+          try {
+            const path = await window.sas.backup()
+            if (path) showToast(`Backup saved to ${path}`)
+          } catch (reason) {
+            notifyError(reason)
+          }
+        })()
+        break
+      case 'print-active':
+        if (viewInvoice) {
+          setPrintDialogTarget({ filename: `Koshadhyaksha-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf` })
+        } else if (viewReceipt) {
+          setPrintDialogTarget({ filename: `Koshadhyaksha-Receipt-${viewReceipt.financialYear}-${viewReceipt.receiptNumber}.pdf` })
+        } else if (printReport) {
+          const filename = printReport.kind === 'sales'
+            ? `Koshadhyaksha-Sales-Register-${today()}.pdf`
+            : `Koshadhyaksha-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
+          setPrintDialogTarget({ filename, landscape: printReport.kind === 'sales' })
+        } else if (page === 'Sales Register') {
+          setPrintReport({ kind: 'sales', businessName, settings, invoices: filterInvoices(invoices, filters) })
+        } else if (page === 'Party Statement' && statement.length > 0) {
+          setPrintReport({
+            kind: 'statement',
+            businessName,
+            settings,
+            customerName: statementCustomerName,
+            customer: customers.find((c) => c.id === statementCustomerId),
+            entries: statement,
+          })
+        } else {
+          showToast('Open any invoice, Sales Register, or Party Statement to print or export PDF.')
+        }
+        break
+    }
+  }
+
+  useEffect(() => window.sas.onMenuAction((action) => menuActionRef.current(action)), [])
 
   const subtitle: Record<Page, string> = {
     Dashboard: 'Here’s what’s happening with your business today.',
     Customers: 'Manage your customers and keep their details in one place.',
-    Invoices: 'Create, edit and print customer invoices.',
-    'Sales Register': 'Track invoices, collections and outstanding amounts.',
+    'Item Master': 'Save regular products and default rates for quick billing (always editable on invoices).',
+    Invoices: 'Daily billing counter, payment aging and collection follow-up.',
+    'Sales Register': 'Period revenue book, monthly trends, buyer ranking and item-wise sales analysis.',
     Receipts: 'Record payments received against customer invoices.',
     'Party Statement': 'Review a customer’s complete date-wise account ledger.',
     Settings: 'Business profile, data backup and workbook migration.',
@@ -420,10 +616,25 @@ function App() {
     <div className="app-shell">
       <aside className={`sidebar ${navOpen ? '' : 'sidebar-collapsed'}`}>
         <div className="brand">
-          <div className="brand-mark"><img src={settings?.logoData || '/sas-logo.png'} alt="SAS" /></div>
-          {navOpen && <div><strong>{businessName}</strong><small>Billing & Receivables</small></div>}
-          <button className="icon-btn sidebar-toggle" aria-label="Toggle navigation" onClick={() => setNavOpen(!navOpen)}><Menu size={18} /></button>
+          <div className="brand-mark"><img src={koshadhyakshaLogoUrl} alt="Koshadhyaksha" /></div>
+          {navOpen && (
+            <div className="sidebar-brand-text">
+              <strong className="sidebar-wordmark"><span className="kosh-sanskrit">कोष</span><span className="adhyaksha-en">adhyaksha</span></strong>
+              <small title={businessName}>
+                {businessName.toLowerCase() === 'koshadhyaksha' || businessName === 'कोषadhyaksha' ? 'Treasury & Billing' : businessName}
+              </small>
+            </div>
+          )}
         </div>
+        <button
+          type="button"
+          className="sidebar-edge-toggle"
+          title={navOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+          aria-label={navOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+          onClick={() => setNavOpen(!navOpen)}
+        >
+          {navOpen ? <ChevronsLeft size={14} strokeWidth={2.5} /> : <ChevronsRight size={14} strokeWidth={2.5} />}
+        </button>
         <div className="nav-scroll">
           {['WORKSPACE', 'TRANSACTIONS', 'REPORTS', 'SYSTEM'].map((group) => (
             <section className="nav-section" key={group}>
@@ -454,7 +665,19 @@ function App() {
 
       <main className="main-panel">
         <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page}</strong></div>
+          <div className="topbar-brand-group">
+            <img className="topbar-k-logo" src={koshadhyakshaLogoUrl} alt="Koshadhyaksha" />
+            <div className="app-wordmark">
+              <div className="wordmark-title" aria-label="Koshadhyaksha">
+                <span className="wordmark-kosh">कोष</span><span className="wordmark-adhyaksha">adhyaksha</span>
+              </div>
+              <div className="wordmark-sub">
+                <span>{businessName}</span>
+                <ChevronRight size={12} />
+                <strong>{page}</strong>
+              </div>
+            </div>
+          </div>
           <div className="topbar-actions">
             <span className="date-chip" title="Local computer date & time">{formatDateTimeChip(now)}</span>
             <button className="icon-btn" title="Keyboard shortcuts & billing tips" aria-label="Keyboard shortcuts" onClick={() => { setShowShortcuts(true); setShowAlerts(false) }}>
@@ -505,9 +728,18 @@ function App() {
 
         <section className="page-content">
           <div className="page-heading">
-            <div><div className="eyebrow">SAS BILLING</div><h1>{page}</h1><p>{subtitle[page]}</p></div>
+            <div>
+              <h1>{page}</h1>
+              <p>{subtitle[page]}</p>
+            </div>
             <div className="heading-actions">
               {page === 'Customers' && <button className="btn btn-primary" onClick={() => { setModalError(''); setCustomerDraft({ ...emptyCustomer }) }}><Plus size={17} /> Add customer</button>}
+              {page === 'Item Master' && (
+                <>
+                  <button className="btn btn-outline" onClick={() => { setModalError(''); setBulkProductModal(true) }}><FileSpreadsheet size={16} /> Bulk add items</button>
+                  <button className="btn btn-primary" onClick={() => { setModalError(''); setProductDraft({ ...emptyProduct }) }}><Plus size={17} /> Add product</button>
+                </>
+              )}
               {page === 'Invoices' && <button className="btn btn-primary" onClick={openNewInvoice}><FilePlus2 size={17} /> Create invoice</button>}
               {page === 'Receipts' && <button className="btn btn-primary" onClick={() => openReceiptForInvoice()}><Plus size={17} /> Record receipt</button>}
               {page === 'Sales Register' && <button className="btn btn-outline" onClick={() => setPrintReport({ kind: 'sales', businessName, settings, invoices: filterInvoices(invoices, filters) })}><Printer size={16} /> Print / PDF</button>}
@@ -521,6 +753,7 @@ function App() {
                 <DashboardPage
                   data={dashboard}
                   onInvoice={(inv) => void openInvoice(inv)}
+                  onReceipt={(rec) => setViewReceipt(rec)}
                   onPage={setPage}
                   onCreateInvoice={openNewInvoice}
                   onAddReceipt={() => openReceiptForInvoice()}
@@ -536,6 +769,19 @@ function App() {
                   onHistory={async (customer) => {
                     try { setHistory({ customer, data: await window.sas.customerHistory(customer.id) }) } catch (reason) { notifyError(reason) }
                   }}
+                />
+              )}
+              {page === 'Item Master' && (
+                <ItemMasterPage
+                  products={products}
+                  search={productSearch}
+                  setSearch={setProductSearch}
+                  categoryFilter={productCategoryFilter}
+                  setCategoryFilter={setProductCategoryFilter}
+                  onAdd={() => { setModalError(''); setProductDraft({ ...emptyProduct }) }}
+                  onBulkAdd={() => { setModalError(''); setBulkProductModal(true) }}
+                  onEdit={(p) => { setModalError(''); setProductDraft({ id: p.id, itemName: p.itemName, category: p.category, unit: p.unit, rate: p.rate }) }}
+                  onDelete={setConfirmDeleteProduct}
                 />
               )}
               {page === 'Invoices' && (
@@ -554,6 +800,7 @@ function App() {
               {page === 'Sales Register' && (
                 <SalesPage
                   invoices={invoices}
+                  salesItems={salesItems}
                   customers={customers}
                   filters={filters}
                   setFilters={setFilters}
@@ -570,6 +817,7 @@ function App() {
                   search={receiptSearch}
                   setSearch={setReceiptSearch}
                   onAdd={() => openReceiptForInvoice()}
+                  onViewReceipt={(receipt) => setViewReceipt(receipt)}
                 />
               )}
               {page === 'Party Statement' && (
@@ -618,7 +866,7 @@ function App() {
                       const data = await window.sas.exportData()
                       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
                       const url = URL.createObjectURL(blob)
-                      const a = document.createElement('a'); a.href = url; a.download = `sas-billing-export-${today()}.json`; a.click()
+                      const a = document.createElement('a'); a.href = url; a.download = `koshadhyaksha-export-${today()}.json`; a.click()
                       URL.revokeObjectURL(url); showToast('Complete data export downloaded.')
                     } catch (reason) { notifyError(reason) }
                   }}
@@ -628,9 +876,11 @@ function App() {
           )}
           <footer className="page-footer">
             <span>© {new Date().getFullYear()} {businessName} · All data stays on this device</span>
-            <span className="made-with-love">
-              Made with <Heart size={15} fill="#dc2626" color="#dc2626" aria-label="love" /> by <strong>Kush Raval</strong>
-            </span>
+            {(page === 'Dashboard' || page === 'Settings') && (
+              <span className="made-with-love">
+                Made with <Heart size={15} fill="#dc2626" color="#dc2626" aria-label="love" /> by <strong>Kush Raval</strong>
+              </span>
+            )}
             <span><ShieldCheck size={14} /> Secure local database</span>
           </footer>
         </section>
@@ -671,7 +921,7 @@ function App() {
             setInvoiceDraft(draft)
           }}
           onDiscard={() => {
-            localStorage.removeItem(DRAFT_STORAGE_KEY)
+            clearSavedDraftStorage()
             setPendingDraftPrompt(null)
             startFreshInvoice()
           }}
@@ -679,10 +929,68 @@ function App() {
         />
       )}
 
+      {productDraft && (
+        <ProductModal
+          value={productDraft}
+          categories={[...new Set(products.map((p) => p.category).filter(Boolean))]}
+          errorMessage={modalError}
+          saving={savingModal}
+          onChange={(val) => { setModalError(''); setProductDraft(val) }}
+          onClose={() => { setModalError(''); setProductDraft(null) }}
+          onSave={async (value, addAnother) => {
+            setModalError('')
+            setSavingModal(true)
+            try {
+              await window.sas.saveProduct(value)
+              showToast(value.id ? 'Product updated.' : `"${value.itemName.trim()}" added to Item Master.`)
+              if (addAnother && !value.id) {
+                setProductDraft({ ...emptyProduct, category: value.category, unit: value.unit })
+              } else {
+                setProductDraft(null)
+              }
+              await refresh()
+            } catch (reason) {
+              setModalError(errorText(reason))
+            } finally {
+              setSavingModal(false)
+            }
+          }}
+        />
+      )}
+
+      {bulkProductModal && (
+        <BulkProductModal
+          categories={[...new Set(products.map((p) => p.category).filter(Boolean))]}
+          errorMessage={modalError}
+          saving={savingModal}
+          onClearError={() => setModalError('')}
+          onValidationError={(msg) => setModalError(msg)}
+          onClose={() => { setModalError(''); setBulkProductModal(false) }}
+          onSave={async (rows, updateExisting) => {
+            setModalError('')
+            setSavingModal(true)
+            try {
+              const res = await window.sas.saveProductsBulk(rows, updateExisting)
+              setBulkProductModal(false)
+              const parts: string[] = []
+              if (res.created > 0) parts.push(`${res.created} added`)
+              if (res.updated > 0) parts.push(`${res.updated} updated`)
+              showToast(`Item Master saved: ${parts.join(', ')}.`)
+              await refresh()
+            } catch (reason) {
+              setModalError(errorText(reason))
+            } finally {
+              setSavingModal(false)
+            }
+          }}
+        />
+      )}
+
       {invoiceDraft && (
         <InvoiceModal
           value={invoiceDraft}
           customers={customers}
+          products={products}
           recentItems={recentItems}
           errorMessage={modalError}
           saving={savingModal}
@@ -690,19 +998,34 @@ function App() {
           onClearError={() => setModalError('')}
           onValidationError={(msg) => setModalError(msg)}
           onDiscardDraft={() => {
-            localStorage.removeItem(DRAFT_STORAGE_KEY)
+            clearSavedDraftStorage()
             setModalError('')
             setInvoiceDraft(null)
             showToast('Invoice draft discarded.')
           }}
           onClose={() => {
             if (!invoiceDraft.id && !hasMeaningfulDraft(invoiceDraft)) {
-              localStorage.removeItem(DRAFT_STORAGE_KEY)
+              clearSavedDraftStorage()
             }
             setModalError('')
             setInvoiceDraft(null)
           }}
-          onSave={async (value, print, instantPayment) => {
+          onUpdateProduct={async (product, rate, unit) => {
+            try {
+              await window.sas.saveProduct({
+                id: product.id,
+                itemName: product.itemName,
+                category: product.category,
+                unit: unit.trim() || product.unit,
+                rate,
+              })
+              await refresh()
+              showToast(`Updated "${product.itemName}" in Item Master to ${currency(rate)} / ${unit.trim() || product.unit}.`)
+            } catch (reason) {
+              setModalError(errorText(reason))
+            }
+          }}
+          onSave={async (value, print, instantPayment, autoAddNewItems) => {
             setModalError('')
             setSavingModal(true)
             try {
@@ -717,6 +1040,7 @@ function App() {
                   rate: item.rate,
                 })),
                 notes: value.notes,
+                autoAddNewItems,
               }
               let saved = await window.sas.saveInvoice(payload)
               if (!value.id && instantPayment !== 'None' && saved.outstanding > 0) {
@@ -730,10 +1054,14 @@ function App() {
                 })
                 saved = await window.sas.invoice(saved.id)
               }
-              if (!value.id) localStorage.removeItem(DRAFT_STORAGE_KEY)
+              if (!value.id) clearSavedDraftStorage()
               setInvoiceDraft(null)
               await refresh()
-              showToast(`Invoice #${saved.invoiceNumber} (${saved.financialYear}) saved.`)
+              const addedItems = saved.autoAddedItems ?? []
+              const addedNote = addedItems.length > 0
+                ? ` · Added ${addedItems.length} new item${addedItems.length > 1 ? 's' : ''} to Item Master`
+                : ''
+              showToast(`Invoice #${saved.invoiceNumber} (${saved.financialYear}) saved.${addedNote}`)
               if (print) setViewInvoice(saved)
             } catch (reason) {
               setModalError(errorText(reason))
@@ -759,8 +1087,14 @@ function App() {
               const receipt = await window.sas.saveReceipt(value)
               setReceiptDraft(false)
               setReceiptInvoicePreset(null)
-              showToast(`Receipt RC-${receipt.financialYear}/${receipt.receiptNumber} recorded.`)
               await refresh()
+              const latestReceipts = await window.sas.receipts()
+              const enriched = latestReceipts.find((r) => r.id === receipt.id) ?? receipt
+              showToast(`Receipt RC-${receipt.financialYear}/${receipt.receiptNumber} recorded.`, 'View receipt', () => {
+                setViewInvoice(null)
+                setPrintReport(null)
+                setViewReceipt(enriched)
+              })
               if (viewInvoice && viewInvoice.id === value.invoiceId) {
                 const updated = await window.sas.invoice(viewInvoice.id)
                 setViewInvoice(updated)
@@ -781,9 +1115,25 @@ function App() {
           onClose={() => setViewInvoice(null)}
           onEdit={() => { const inv = viewInvoice; setViewInvoice(null); void openInvoice(inv, true) }}
           onReceive={() => openReceiptForInvoice(viewInvoice.id)}
-          onSavePdf={() => void handleSavePdf(`SAS-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf`)}
-          onPrintPreview={() => void handleOpenPrintPreview(`SAS-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf`)}
-          onOpenPrint={() => setPrintDialogTarget({ filename: `SAS-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf` })}
+          onSavePdf={() => void handleSavePdf(`Koshadhyaksha-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf`)}
+          onPrintPreview={() => void handleOpenPrintPreview(`Koshadhyaksha-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf`)}
+          onOpenPrint={() => setPrintDialogTarget({ filename: `Koshadhyaksha-Invoice-${viewInvoice.financialYear}-${viewInvoice.invoiceNumber}.pdf` })}
+        />
+      )}
+
+      {viewReceipt && (
+        <ReceiptPreview
+          receipt={viewReceipt}
+          settings={settings}
+          onClose={() => setViewReceipt(null)}
+          onOpenInvoice={() => {
+            const invoiceId = viewReceipt.invoiceId
+            setViewReceipt(null)
+            void openInvoice({ id: invoiceId } as Invoice)
+          }}
+          onSavePdf={() => void handleSavePdf(`Koshadhyaksha-Receipt-${viewReceipt.financialYear}-${viewReceipt.receiptNumber}.pdf`)}
+          onPrintPreview={() => void handleOpenPrintPreview(`Koshadhyaksha-Receipt-${viewReceipt.financialYear}-${viewReceipt.receiptNumber}.pdf`)}
+          onOpenPrint={() => setPrintDialogTarget({ filename: `Koshadhyaksha-Receipt-${viewReceipt.financialYear}-${viewReceipt.receiptNumber}.pdf` })}
         />
       )}
 
@@ -793,20 +1143,20 @@ function App() {
           onClose={closePrintReport}
           onSavePdf={() => {
             const filename = printReport.kind === 'sales'
-              ? `SAS-Sales-Register-${today()}.pdf`
-              : `SAS-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
+              ? `Koshadhyaksha-Sales-Register-${today()}.pdf`
+              : `Koshadhyaksha-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
             void handleSavePdf(filename, printReport.kind === 'sales')
           }}
           onPrintPreview={() => {
             const filename = printReport.kind === 'sales'
-              ? `SAS-Sales-Register-${today()}.pdf`
-              : `SAS-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
+              ? `Koshadhyaksha-Sales-Register-${today()}.pdf`
+              : `Koshadhyaksha-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
             void handleOpenPrintPreview(filename, printReport.kind === 'sales')
           }}
           onOpenPrint={() => {
             const filename = printReport.kind === 'sales'
-              ? `SAS-Sales-Register-${today()}.pdf`
-              : `SAS-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
+              ? `Koshadhyaksha-Sales-Register-${today()}.pdf`
+              : `Koshadhyaksha-Statement-${printReport.customerName || 'Party'}-${today()}.pdf`
             setPrintDialogTarget({ filename, landscape: printReport.kind === 'sales' })
           }}
         />
@@ -835,6 +1185,7 @@ function App() {
       {confirmDelete && (
         <ConfirmModal
           title="Delete customer?"
+          confirmLabel="Delete customer"
           description={`This will hide ${confirmDelete.partyName} from active lists. Their invoices and receipts remain safely stored in the database.`}
           onCancel={() => setConfirmDelete(null)}
           onConfirm={async () => {
@@ -846,6 +1197,34 @@ function App() {
                 try {
                   await window.sas.restoreCustomer(customer.id)
                   showToast(`${customer.partyName} restored.`)
+                  await refresh()
+                } catch (reason) {
+                  notifyError(reason)
+                }
+              })
+              await refresh()
+            } catch (reason) {
+              notifyError(reason)
+            }
+          }}
+        />
+      )}
+
+      {confirmDeleteProduct && (
+        <ConfirmModal
+          title="Remove product from Item Master?"
+          confirmLabel="Remove product"
+          description={`"${confirmDeleteProduct.itemName}" will be removed from Item Master suggestions. Past invoices remain untouched.`}
+          onCancel={() => setConfirmDeleteProduct(null)}
+          onConfirm={async () => {
+            const prod = confirmDeleteProduct
+            setConfirmDeleteProduct(null)
+            try {
+              await window.sas.deleteProduct(prod.id)
+              showToast(`"${prod.itemName}" removed from Item Master.`, 'Undo', async () => {
+                try {
+                  await window.sas.restoreProduct(prod.id)
+                  showToast(`"${prod.itemName}" restored.`)
                   await refresh()
                 } catch (reason) {
                   notifyError(reason)
@@ -1016,9 +1395,10 @@ function PageTitle({ icon: Icon, title, detail, action }: { icon: typeof Users; 
   return <div className="section-title"><div className="section-title-left"><span className="section-icon"><Icon size={18} /></span><div><h2>{title}</h2><p>{detail}</p></div></div>{action}</div>
 }
 
-function DashboardPage({ data, onInvoice, onPage, onCreateInvoice, onAddReceipt }: {
+function DashboardPage({ data, onInvoice, onReceipt, onPage, onCreateInvoice, onAddReceipt }: {
   data: DashboardData
   onInvoice: (invoice: Invoice) => void
+  onReceipt: (receipt: Receipt) => void
   onPage: (page: Page) => void
   onCreateInvoice: () => void
   onAddReceipt: () => void
@@ -1066,6 +1446,7 @@ function DashboardPage({ data, onInvoice, onPage, onCreateInvoice, onAddReceipt 
         <button onClick={onCreateInvoice}><span className="quick-icon quick-blue"><FilePlus2 size={19} /></span><span><strong>Create an invoice</strong><small>Bill a customer for goods</small></span><ChevronRight size={17} /></button>
         <button onClick={onAddReceipt}><span className="quick-icon quick-green"><Wallet size={19} /></span><span><strong>Record a receipt</strong><small>Log a customer payment</small></span><ChevronRight size={17} /></button>
         <button onClick={() => onPage('Customers')}><span className="quick-icon quick-violet"><Users size={19} /></span><span><strong>Manage customers</strong><small>Keep your contacts up to date</small></span><ChevronRight size={17} /></button>
+        <button onClick={() => onPage('Item Master')}><span className="quick-icon quick-teal"><Package size={19} /></span><span><strong>Item Master &amp; rates</strong><small>Set default product rates for billing</small></span><ChevronRight size={17} /></button>
         <button onClick={() => onPage('Party Statement')}><span className="quick-icon quick-amber"><BookOpen size={19} /></span><span><strong>View party statement</strong><small>Review a customer ledger</small></span><ChevronRight size={17} /></button>
       </section>
     </div>
@@ -1077,7 +1458,7 @@ function DashboardPage({ data, onInvoice, onPage, onCreateInvoice, onAddReceipt 
         <SortableTh label="METHOD" sortKey="method" sort={recentRecSort.sort} onToggle={recentRecSort.toggle} />
         <SortableTh label="AMOUNT" sortKey="amount" sort={recentRecSort.sort} onToggle={recentRecSort.toggle} />
       </tr></thead><tbody>
-        {recentRecSort.sorted.map((receipt) => <tr key={receipt.id}><td><span className="doc-badge">RC-{receipt.receiptNumber}</span></td><td><span className="customer-cell"><span className="mini-avatar">{initials(receipt.partyName)}</span><strong>{receipt.partyName}</strong></span></td><td>{formatDate(receipt.receiptDate)}</td><td><MethodBadge method={receipt.method} /></td><td className="amount-cell positive">{currency(receipt.amount)}</td></tr>)}
+        {recentRecSort.sorted.map((receipt) => <tr key={receipt.id} className="clickable-row" onClick={() => onReceipt(receipt)}><td><span className="doc-badge">RC-{receipt.receiptNumber}</span></td><td><span className="customer-cell"><span className="mini-avatar">{initials(receipt.partyName)}</span><strong>{receipt.partyName}</strong></span></td><td>{formatDate(receipt.receiptDate)}</td><td><MethodBadge method={receipt.method} /></td><td className="amount-cell positive">{currency(receipt.amount)}</td></tr>)}
       </tbody></table></div> : <div className="empty-inline">No payment receipts have been recorded yet.</div>}
     </section>
   </>
@@ -1113,6 +1494,75 @@ function CustomersPage({ customers, search, setSearch, onEdit, onDelete, onHisto
   </section>
 }
 
+function ItemMasterPage({ products, search, setSearch, categoryFilter, setCategoryFilter, onAdd, onBulkAdd, onEdit, onDelete }: {
+  products: Product[]
+  search: string
+  setSearch: (value: string) => void
+  categoryFilter: string
+  setCategoryFilter: (cat: string) => void
+  onAdd: () => void
+  onBulkAdd: () => void
+  onEdit: (product: Product) => void
+  onDelete: (product: Product) => void
+}) {
+  const categories = useMemo(() => [...new Set(products.map((p) => p.category).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [products])
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return products.filter((p) => {
+      if (categoryFilter && p.category !== categoryFilter) return false
+      if (!q) return true
+      return `${p.itemName} ${p.category} ${p.unit}`.toLowerCase().includes(q)
+    })
+  }, [products, search, categoryFilter])
+
+  const specs = useMemo(() => ({
+    itemName: { value: (p: Product) => p.itemName, defaultDir: 'asc' as SortDir },
+    category: { value: (p: Product) => p.category || '', defaultDir: 'asc' as SortDir },
+    unit: { value: (p: Product) => p.unit, defaultDir: 'asc' as SortDir },
+    rate: { value: (p: Product) => p.rate, defaultDir: 'desc' as SortDir },
+    updatedAt: { value: (p: Product) => p.updatedAt, defaultDir: 'desc' as SortDir },
+  }), [])
+  const { sorted, sort, toggle } = useTableSort(filtered, specs)
+
+  return <section className="card table-card">
+    <PageTitle icon={Package} title="Product & rate catalog" detail={`${filtered.length} of ${products.length} saved items · Auto-fills on invoices (always editable)`} />
+    <div className="table-toolbar">
+      <div className="searchbox"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search product name, category or unit…" /></div>
+      <div className="status-pills">
+        <button className={`filter-pill ${categoryFilter === '' ? 'active' : ''}`} onClick={() => setCategoryFilter('')}>All ({products.length})</button>
+        {categories.map((cat) => (
+          <button key={cat} className={`filter-pill ${categoryFilter === cat ? 'active' : ''}`} onClick={() => setCategoryFilter(cat)}>{cat}</button>
+        ))}
+      </div>
+    </div>
+    {sorted.length ? <div className="table-scroll"><table><thead><tr>
+      <SortableTh label="PRODUCT / ITEM NAME" sortKey="itemName" sort={sort} onToggle={toggle} />
+      <SortableTh label="CATEGORY" sortKey="category" sort={sort} onToggle={toggle} />
+      <SortableTh label="DEFAULT UNIT" sortKey="unit" sort={sort} onToggle={toggle} />
+      <SortableTh label="DEFAULT RATE" sortKey="rate" sort={sort} onToggle={toggle} />
+      <SortableTh label="LAST UPDATED" sortKey="updatedAt" sort={sort} onToggle={toggle} />
+      <th />
+    </tr></thead><tbody>
+      {sorted.map((product) => (
+        <tr key={product.id}>
+          <td><strong>{product.itemName}</strong></td>
+          <td>{product.category ? <span className="category-pill">{product.category}</span> : <span className="muted">—</span>}</td>
+          <td><span className="fy-pill">{product.unit}</span></td>
+          <td className="amount-cell">{currency(product.rate)}</td>
+          <td>{formatLocalTimestamp(product.updatedAt) || '—'}</td>
+          <td>
+            <div className="row-actions">
+              <button title="Edit product & rate" onClick={() => onEdit(product)}><Pencil size={16} /></button>
+              <button title="Remove product" onClick={() => onDelete(product)}><Trash2 size={16} /></button>
+            </div>
+          </td>
+        </tr>
+      ))}
+    </tbody></table></div> : <EmptyState icon={Package} title={products.length ? 'No matching products' : 'No products saved yet'} detail={products.length ? 'Clear the search or category filter.' : 'Add your regular stock items and default rates once to speed up invoice entry.'} action={!products.length ? onBulkAdd : undefined} actionLabel={!products.length ? 'Bulk add items' : undefined} />}
+    {!products.length && <div className="empty-sub-cta"><button className="btn-reset" onClick={onAdd}>Or add one item at a time</button></div>}
+  </section>
+}
+
 function InvoicesPage({ invoices, search, setSearch, statusFilter, setStatusFilter, onInvoice, onEdit, onReceive, onCreate }: {
   invoices: Invoice[]
   search: string
@@ -1129,7 +1579,7 @@ function InvoicesPage({ invoices, search, setSearch, statusFilter, setStatusFilt
     return invoices.filter((inv) => {
       if (statusFilter && inv.status !== statusFilter) return false
       if (!q) return true
-      return `#${inv.invoiceNumber} ${inv.partyName} ${inv.financialYear} ${inv.status}`.toLowerCase().includes(q)
+      return `#${inv.invoiceNumber} ${inv.partyName} ${inv.financialYear} ${inv.status} ${inv.itemSummary || ''}`.toLowerCase().includes(q)
     })
   }, [invoices, search, statusFilter])
 
@@ -1137,9 +1587,9 @@ function InvoicesPage({ invoices, search, setSearch, statusFilter, setStatusFilt
     invoiceNumber: { value: (i: Invoice) => i.invoiceNumber, defaultDir: 'asc' as SortDir },
     partyName: { value: (i: Invoice) => i.partyName, defaultDir: 'asc' as SortDir },
     invoiceDate: { value: (i: Invoice) => i.invoiceDate, defaultDir: 'desc' as SortDir },
+    ageDays: { value: (i: Invoice) => (i.status === 'Paid' ? -1 : daysSinceDate(i.invoiceDate)), defaultDir: 'desc' as SortDir },
     financialYear: { value: (i: Invoice) => i.financialYear, defaultDir: 'desc' as SortDir },
     totalAmount: { value: (i: Invoice) => i.totalAmount, defaultDir: 'desc' as SortDir },
-    receivedAmount: { value: (i: Invoice) => i.receivedAmount, defaultDir: 'desc' as SortDir },
     outstanding: { value: (i: Invoice) => i.outstanding, defaultDir: 'desc' as SortDir },
     status: { value: (i: Invoice) => i.status, defaultDir: 'asc' as SortDir },
   }), [])
@@ -1148,17 +1598,32 @@ function InvoicesPage({ invoices, search, setSearch, statusFilter, setStatusFilt
   const totalBilled = filtered.reduce((sum, inv) => sum + inv.totalAmount, 0)
   const totalReceived = filtered.reduce((sum, inv) => sum + inv.receivedAmount, 0)
   const totalOutstanding = filtered.reduce((sum, inv) => sum + inv.outstanding, 0)
+  const openCount = filtered.filter((inv) => inv.outstanding > 0).length
+  const collectionPct = totalBilled > 0 ? Math.min(100, (totalReceived / totalBilled) * 100) : 100
+  const avgBill = filtered.length > 0 ? totalBilled / filtered.length : 0
 
   return <>
-    <div className="summary-strip">
-      <div><span>INVOICE TOTAL</span><strong>{currency(totalBilled)}</strong></div>
-      <div><span>RECEIVED</span><strong className="positive">{currency(totalReceived)}</strong></div>
-      <div><span>OUTSTANDING</span><strong className="amber-text">{currency(totalOutstanding)}</strong></div>
+    <div className="summary-strip invoices-kpi-strip">
+      <div>
+        <span>PENDING COLLECTION</span>
+        <strong className={totalOutstanding > 0 ? 'amber-text' : 'positive'}>{currency(totalOutstanding)}</strong>
+        <small className="kpi-sub">{openCount} {openCount === 1 ? 'bill' : 'bills'} awaiting payment</small>
+      </div>
+      <div>
+        <span>COLLECTION EFFICIENCY</span>
+        <strong className="positive">{collectionPct.toFixed(1)}%</strong>
+        <small className="kpi-sub">{currency(totalReceived)} collected of {currency(totalBilled)}</small>
+      </div>
+      <div>
+        <span>AVG BILL VALUE</span>
+        <strong>{currency(avgBill)}</strong>
+        <small className="kpi-sub">Across {filtered.length} matching {filtered.length === 1 ? 'bill' : 'bills'}</small>
+      </div>
       <div className="summary-actions"><span className="summary-count">{filtered.length} of {invoices.length} invoices</span></div>
     </div>
-    <section className="card table-card"><PageTitle icon={FileText} title="Invoice activity" detail={`${filtered.length} ${filtered.length === 1 ? 'invoice' : 'invoices'} shown · Click column headers to sort`} />
+    <section className="card table-card"><PageTitle icon={FileText} title="Billing & receivables queue" detail="Issue bills, monitor pending payment age, or record payments right from each row" />
       <div className="table-toolbar">
-        <div className="searchbox"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search invoice #, customer or year…" /></div>
+        <div className="searchbox"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search invoice #, customer, item or FY…" /></div>
         <div className="status-pills">
           {(['', 'Unpaid', 'Part Paid', 'Paid'] as const).map((status) => (
             <button key={status || 'All'} className={`filter-pill ${statusFilter === status ? 'active' : ''}`} onClick={() => setStatusFilter(status)}>
@@ -1170,76 +1635,230 @@ function InvoicesPage({ invoices, search, setSearch, statusFilter, setStatusFilt
       {sorted.length ? <div className="table-scroll"><table><thead><tr>
         <SortableTh label="INVOICE" sortKey="invoiceNumber" sort={sort} onToggle={toggle} />
         <SortableTh label="CUSTOMER" sortKey="partyName" sort={sort} onToggle={toggle} />
-        <SortableTh label="DATE" sortKey="invoiceDate" sort={sort} onToggle={toggle} />
+        <SortableTh label="BILL DATE" sortKey="invoiceDate" sort={sort} onToggle={toggle} />
+        <SortableTh label="PAYMENT AGE" sortKey="ageDays" sort={sort} onToggle={toggle} />
         <SortableTh label="FY" sortKey="financialYear" sort={sort} onToggle={toggle} />
-        <SortableTh label="INVOICE AMOUNT" sortKey="totalAmount" sort={sort} onToggle={toggle} />
-        <SortableTh label="RECEIVED" sortKey="receivedAmount" sort={sort} onToggle={toggle} />
-        <SortableTh label="OUTSTANDING" sortKey="outstanding" sort={sort} onToggle={toggle} />
+        <SortableTh label="BILL AMOUNT" sortKey="totalAmount" sort={sort} onToggle={toggle} />
+        <SortableTh label="BALANCE DUE" sortKey="outstanding" sort={sort} onToggle={toggle} />
         <SortableTh label="STATUS" sortKey="status" sort={sort} onToggle={toggle} />
         <th>ACTIONS</th>
       </tr></thead><tbody>
-        {sorted.map((invoice) => (
-          <tr key={invoice.id} className="clickable-row" onClick={() => onInvoice(invoice)}>
-            <td><span className="doc-badge">#{invoice.invoiceNumber}</span></td>
-            <td><span className="customer-cell"><span className="mini-avatar">{initials(invoice.partyName)}</span><strong>{invoice.partyName}</strong></span></td>
-            <td>{formatDate(invoice.invoiceDate)}</td>
-            <td><span className="fy-pill">{invoice.financialYear}</span></td>
-            <td className="amount-cell">{currency(invoice.totalAmount)}</td>
-            <td className="amount-cell positive">{currency(invoice.receivedAmount)}</td>
-            <td className={invoice.outstanding > 0 ? 'amount-cell due-amount' : 'muted num-cell'}>{currency(invoice.outstanding)}</td>
-            <td><StatusBadge status={invoice.status} /></td>
-            <td>
-              <div className="inline-actions" onClick={(event) => event.stopPropagation()}>
-                {invoice.outstanding > 0 && (
-                  <button className="small-action pay-action" title="Record payment" onClick={() => onReceive(invoice)}>
-                    <Wallet size={13} /> Receive
+        {sorted.map((invoice) => {
+          const age = daysSinceDate(invoice.invoiceDate)
+          const ageLabel = invoice.status === 'Paid'
+            ? 'Settled'
+            : age === 0
+              ? 'Today'
+              : age === 1
+                ? '1d due'
+                : `${age}d pending`
+          const ageClass = invoice.status === 'Paid'
+            ? 'age-settled'
+            : age >= 15
+              ? 'age-overdue'
+              : 'age-due'
+          return (
+            <tr key={invoice.id} className="clickable-row" onClick={() => onInvoice(invoice)}>
+              <td><span className="doc-badge">#{invoice.invoiceNumber}</span></td>
+              <td><span className="customer-cell"><span className="mini-avatar">{initials(invoice.partyName)}</span><strong>{invoice.partyName}</strong></span></td>
+              <td>{formatDate(invoice.invoiceDate)}</td>
+              <td><span className={`age-pill ${ageClass}`}>{ageLabel}</span></td>
+              <td><span className="fy-pill">{invoice.financialYear}</span></td>
+              <td className="amount-cell">{currency(invoice.totalAmount)}</td>
+              <td className={invoice.outstanding > 0 ? 'amount-cell due-amount' : 'muted num-cell'}>
+                {invoice.outstanding > 0 ? currency(invoice.outstanding) : 'Settled'}
+              </td>
+              <td><StatusBadge status={invoice.status} /></td>
+              <td>
+                <div className="inline-actions" onClick={(event) => event.stopPropagation()}>
+                  {invoice.outstanding > 0 && (
+                    <button className="small-action pay-action" title="Record payment" onClick={() => onReceive(invoice)}>
+                      <Wallet size={13} /> Receive
+                    </button>
+                  )}
+                  <button className="small-action" title="Edit invoice" onClick={() => onEdit(invoice)}>
+                    <Pencil size={13} /> Edit
                   </button>
-                )}
-                <button className="small-action" title="Edit invoice" onClick={() => onEdit(invoice)}>
-                  <Pencil size={13} /> Edit
-                </button>
-                <button className="small-action" title="Preview & print PDF" onClick={() => onInvoice(invoice)}>
-                  <Printer size={13} /> Print
-                </button>
-              </div>
-            </td>
-          </tr>
-        ))}
-      </tbody></table></div> : <EmptyState icon={FileText} title={invoices.length ? 'No matching invoices' : 'No invoices recorded'} detail={invoices.length ? 'Clear the search or status filter to view all invoices.' : 'Create an invoice to start your sales register.'} action={!invoices.length ? onCreate : undefined} actionLabel={!invoices.length ? 'Create invoice' : undefined} />}
+                  <button className="small-action" title="Preview & print PDF" onClick={() => onInvoice(invoice)}>
+                    <Printer size={13} /> Print
+                  </button>
+                </div>
+              </td>
+            </tr>
+          )
+        })}
+      </tbody></table></div> : <EmptyState icon={FileText} title={invoices.length ? 'No matching invoices' : 'No invoices recorded'} detail={invoices.length ? 'Clear the search or status filter to view all invoices.' : 'Create an invoice to start billing.'} action={!invoices.length ? onCreate : undefined} actionLabel={!invoices.length ? 'Create invoice' : undefined} />}
     </section>
   </>
 }
 
-function SalesPage({ invoices, customers, filters, setFilters, onInvoice, onPrint, onExportError, onExportSuccess }: {
-  invoices: Invoice[]; customers: Customer[]; filters: SalesFilters
+type SalesViewTab = 'register' | 'monthly' | 'party' | 'items'
+
+interface MonthlySalesRow {
+  monthKey: string
+  monthLabel: string
+  bills: number
+  avgBill: number
+  sales: number
+  received: number
+  outstanding: number
+  sharePct: number
+}
+
+interface PartySalesRow {
+  customerId: number
+  partyName: string
+  gstNumber: string
+  bills: number
+  sales: number
+  received: number
+  outstanding: number
+  sharePct: number
+}
+
+function SalesPage({ invoices, salesItems, customers, filters, setFilters, onInvoice, onPrint, onExportError, onExportSuccess }: {
+  invoices: Invoice[]; salesItems: SalesItemSummary[]; customers: Customer[]; filters: SalesFilters
   setFilters: (filters: SalesFilters) => void; onInvoice: (invoice: Invoice) => void; onPrint: (sortedInvoices: Invoice[]) => void
   onExportError: (reason: unknown) => void; onExportSuccess: (message: string) => void
 }) {
+  const [viewTab, setViewTab] = useState<SalesViewTab>('register')
   const years = [...new Set(invoices.map((invoice) => invoice.financialYear))]
   const filtered = useMemo(() => filterInvoices(invoices, filters), [invoices, filters])
+
   const specs = useMemo(() => ({
     invoiceNumber: { value: (i: Invoice) => i.invoiceNumber, defaultDir: 'asc' as SortDir },
     invoiceDate: { value: (i: Invoice) => i.invoiceDate, defaultDir: 'desc' as SortDir },
     financialYear: { value: (i: Invoice) => i.financialYear, defaultDir: 'desc' as SortDir },
     partyName: { value: (i: Invoice) => i.partyName, defaultDir: 'asc' as SortDir },
+    itemSummary: { value: (i: Invoice) => i.itemSummary || '', defaultDir: 'asc' as SortDir },
+    totalQuantity: { value: (i: Invoice) => i.totalQuantity ?? 0, defaultDir: 'desc' as SortDir },
     totalAmount: { value: (i: Invoice) => i.totalAmount, defaultDir: 'desc' as SortDir },
     receivedAmount: { value: (i: Invoice) => i.receivedAmount, defaultDir: 'desc' as SortDir },
-    outstanding: { value: (i: Invoice) => i.outstanding, defaultDir: 'desc' as SortDir },
-    status: { value: (i: Invoice) => i.status, defaultDir: 'asc' as SortDir },
   }), [])
   const { sorted, sort, toggle } = useTableSort(filtered, specs)
 
   const total = sorted.reduce((sum, invoice) => sum + invoice.totalAmount, 0)
   const received = sorted.reduce((sum, invoice) => sum + invoice.receivedAmount, 0)
-  const outstanding = sorted.reduce((sum, invoice) => sum + invoice.outstanding, 0)
+  const realizationPct = total > 0 ? Math.min(100, (received / total) * 100) : 0
+  const avgTicket = sorted.length > 0 ? total / sorted.length : 0
+  const totalUnits = sorted.reduce((sum, invoice) => sum + (invoice.totalQuantity ?? 0), 0)
+
+  const monthlyData = useMemo<MonthlySalesRow[]>(() => {
+    const map = new Map<string, { bills: number; sales: number; received: number; outstanding: number }>()
+    for (const inv of filtered) {
+      const monthKey = inv.invoiceDate.slice(0, 7)
+      const cur = map.get(monthKey) ?? { bills: 0, sales: 0, received: 0, outstanding: 0 }
+      cur.bills += 1
+      cur.sales += inv.totalAmount
+      cur.received += inv.receivedAmount
+      cur.outstanding += inv.outstanding
+      map.set(monthKey, cur)
+    }
+    return [...map.entries()]
+      .map(([monthKey, val]) => ({
+        monthKey,
+        monthLabel: formatMonthLabel(monthKey),
+        bills: val.bills,
+        avgBill: val.bills > 0 ? val.sales / val.bills : 0,
+        sales: val.sales,
+        received: val.received,
+        outstanding: val.outstanding,
+        sharePct: total > 0 ? (val.sales / total) * 100 : 0,
+      }))
+      .sort((a, b) => b.monthKey.localeCompare(a.monthKey))
+  }, [filtered, total])
+
+  const partyData = useMemo<PartySalesRow[]>(() => {
+    const map = new Map<number, { partyName: string; gstNumber: string; bills: number; sales: number; received: number; outstanding: number }>()
+    for (const inv of filtered) {
+      const cur = map.get(inv.customerId) ?? {
+        partyName: inv.partyName,
+        gstNumber: inv.gstNumber,
+        bills: 0,
+        sales: 0,
+        received: 0,
+        outstanding: 0,
+      }
+      cur.bills += 1
+      cur.sales += inv.totalAmount
+      cur.received += inv.receivedAmount
+      cur.outstanding += inv.outstanding
+      map.set(inv.customerId, cur)
+    }
+    return [...map.entries()]
+      .map(([customerId, val]) => ({
+        customerId,
+        ...val,
+        sharePct: total > 0 ? (val.sales / total) * 100 : 0,
+      }))
+      .sort((a, b) => b.sales - a.sales)
+  }, [filtered, total])
+
+  const itemRevenueTotal = useMemo(() => salesItems.reduce((sum, item) => sum + item.totalRevenue, 0), [salesItems])
+
+  const monthSpecs = useMemo(() => ({
+    monthKey: { value: (r: MonthlySalesRow) => r.monthKey, defaultDir: 'desc' as SortDir },
+    bills: { value: (r: MonthlySalesRow) => r.bills, defaultDir: 'desc' as SortDir },
+    avgBill: { value: (r: MonthlySalesRow) => r.avgBill, defaultDir: 'desc' as SortDir },
+    sales: { value: (r: MonthlySalesRow) => r.sales, defaultDir: 'desc' as SortDir },
+    received: { value: (r: MonthlySalesRow) => r.received, defaultDir: 'desc' as SortDir },
+    outstanding: { value: (r: MonthlySalesRow) => r.outstanding, defaultDir: 'desc' as SortDir },
+    sharePct: { value: (r: MonthlySalesRow) => r.sharePct, defaultDir: 'desc' as SortDir },
+  }), [])
+  const monthSort = useTableSort(monthlyData, monthSpecs)
+
+  const partySpecs = useMemo(() => ({
+    partyName: { value: (r: PartySalesRow) => r.partyName, defaultDir: 'asc' as SortDir },
+    bills: { value: (r: PartySalesRow) => r.bills, defaultDir: 'desc' as SortDir },
+    sales: { value: (r: PartySalesRow) => r.sales, defaultDir: 'desc' as SortDir },
+    sharePct: { value: (r: PartySalesRow) => r.sharePct, defaultDir: 'desc' as SortDir },
+    received: { value: (r: PartySalesRow) => r.received, defaultDir: 'desc' as SortDir },
+    outstanding: { value: (r: PartySalesRow) => r.outstanding, defaultDir: 'desc' as SortDir },
+  }), [])
+  const partySort = useTableSort(partyData, partySpecs)
+
+  const itemSpecs = useMemo(() => ({
+    itemName: { value: (r: SalesItemSummary) => r.itemName, defaultDir: 'asc' as SortDir },
+    category: { value: (r: SalesItemSummary) => r.category || '', defaultDir: 'asc' as SortDir },
+    invoiceCount: { value: (r: SalesItemSummary) => r.invoiceCount, defaultDir: 'desc' as SortDir },
+    totalQuantity: { value: (r: SalesItemSummary) => r.totalQuantity, defaultDir: 'desc' as SortDir },
+    avgRate: { value: (r: SalesItemSummary) => r.avgRate, defaultDir: 'desc' as SortDir },
+    totalRevenue: { value: (r: SalesItemSummary) => r.totalRevenue, defaultDir: 'desc' as SortDir },
+  }), [])
+  const itemSort = useTableSort(salesItems, itemSpecs)
+
+  const topBuyer = partyData[0]
+
+  const applyPreset = (preset: 'all' | 'this-month' | 'last-month' | 'quarter' | 'this-fy') => {
+    const range = presetDateRange(preset)
+    setFilters({ ...filters, from: range.from, to: range.to })
+  }
+
+  const activePreset = (['all', 'this-month', 'last-month', 'quarter', 'this-fy'] as const).find((p) => {
+    const r = presetDateRange(p)
+    return (filters.from || '') === r.from && (filters.to || '') === r.to
+  })
+
   const exportExcel = async () => {
     try {
-      const headers = ['Invoice No.', 'Financial Year', 'Date', 'Customer', 'Invoice Amount', 'Received', 'Outstanding', 'Status']
+      const headers = [
+        'Date', 'Invoice No.', 'Financial Year', 'Customer', 'GSTIN',
+        'Items Sold', 'Total Qty', 'Sales Value', 'Realized', 'Outstanding', 'Status',
+      ]
       const rows: (string | number)[][] = [
         headers,
         ...sorted.map((invoice) => [
-          invoice.invoiceNumber, invoice.financialYear, invoice.invoiceDate, invoice.partyName,
-          invoice.totalAmount, invoice.receivedAmount, invoice.outstanding, invoice.status,
+          invoice.invoiceDate,
+          invoice.invoiceNumber,
+          invoice.financialYear,
+          invoice.partyName,
+          invoice.gstNumber || 'Unregistered / Cash',
+          invoice.itemSummary || `${invoice.itemCount ?? 0} item(s)`,
+          invoice.totalQuantity ?? 0,
+          invoice.totalAmount,
+          invoice.receivedAmount,
+          invoice.outstanding,
+          invoice.status,
         ]),
       ]
       const xml = (value: string | number) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
@@ -1260,47 +1879,232 @@ function SalesPage({ invoices, customers, filters, setFilters, onInvoice, onPrin
         'xl/workbook.xml': new TextEncoder().encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales Register" sheetId="1" r:id="rId1"/></sheets></workbook>'),
         'xl/_rels/workbook.xml.rels': new TextEncoder().encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'),
         'xl/styles.xml': new TextEncoder().encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf xfId="0"/><xf fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'),
-        'xl/worksheets/sheet1.xml': new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:H${rows.length}"/></worksheet>`),
+        'xl/worksheets/sheet1.xml': new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:K${rows.length}"/></worksheet>`),
       }
       const buffer = zipSync(workbookFiles, { level: 6 })
       const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
-      const link = document.createElement('a'); link.href = url; link.download = `SAS-Sales-Register-${today()}.xlsx`; link.click()
+      const link = document.createElement('a'); link.href = url; link.download = `Koshadhyaksha-Sales-Register-${today()}.xlsx`; link.click()
       URL.revokeObjectURL(url)
       onExportSuccess('Sales register Excel file downloaded.')
     } catch (reason) {
       onExportError(reason)
     }
   }
+
   return <>
-    <div className="summary-strip"><div><span>INVOICE TOTAL</span><strong>{currency(total)}</strong></div><div><span>RECEIVED</span><strong className="positive">{currency(received)}</strong></div><div><span>OUTSTANDING</span><strong className="amber-text">{currency(outstanding)}</strong></div><div className="summary-actions"><button className="btn btn-outline btn-sm" onClick={() => void exportExcel()}><FileSpreadsheet size={16} /> Export Excel</button></div></div>
-    <section className="card table-card"><PageTitle icon={BarChart3} title="Sales register" detail={`${sorted.length} matching invoices · Click column headers to sort`}
-      action={<button className="btn btn-outline btn-sm" onClick={() => onPrint(sorted)}><Printer size={15} /> Preview & Export PDF</button>} />
+    <div className="sales-kpi-grid">
+      <article className="sales-kpi-card kpi-blue">
+        <span>GROSS TURNOVER</span>
+        <strong>{currency(total)}</strong>
+        <small>{sorted.length} {sorted.length === 1 ? 'bill' : 'bills'} in selected period</small>
+      </article>
+      <article className="sales-kpi-card kpi-green">
+        <span>REALIZED REVENUE</span>
+        <strong className="positive">{currency(received)}</strong>
+        <small>{realizationPct.toFixed(1)}% cash/bank realization</small>
+      </article>
+      <article className="sales-kpi-card kpi-indigo">
+        <span>AVG TICKET &amp; VOLUME</span>
+        <strong>{currency(avgTicket)}</strong>
+        <small>{totalUnits.toLocaleString('en-IN')} total units dispatched</small>
+      </article>
+      <article className="sales-kpi-card kpi-amber">
+        <span>TOP BUYER SHARE</span>
+        <strong>{topBuyer ? `${topBuyer.sharePct.toFixed(1)}%` : '—'}</strong>
+        <small title={topBuyer?.partyName}>{topBuyer ? `${topBuyer.partyName} (${currency(topBuyer.sales)})` : 'No sales in period'}</small>
+      </article>
+    </div>
+
+    <section className="card table-card">
+      <PageTitle
+        icon={BarChart3}
+        title="Financial sales register & breakdown"
+        detail={`${sorted.length} bills · ${monthlyData.length} months · ${partyData.length} customers · ${salesItems.length} products`}
+        action={
+          <div className="inline-actions">
+            <button className="btn btn-outline btn-sm" onClick={() => void exportExcel()}><FileSpreadsheet size={15} /> Export Excel</button>
+            <button className="btn btn-outline btn-sm" onClick={() => onPrint(sorted)}><Printer size={15} /> Preview &amp; Export PDF</button>
+          </div>
+        }
+      />
+      <div className="period-presets-bar">
+        <span>Quick period:</span>
+        {([
+          ['all', 'All Time'],
+          ['this-month', 'This Month'],
+          ['last-month', 'Last Month'],
+          ['quarter', 'This Quarter'],
+          ['this-fy', 'This FY'],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            className={`filter-pill ${activePreset === key ? 'active' : ''}`}
+            onClick={() => applyPreset(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="filters-row">
         <label>From<input type="date" value={filters.from || ''} onChange={(event) => setFilters({ ...filters, from: event.target.value })} /></label>
         <label>To<input type="date" value={filters.to || ''} onChange={(event) => setFilters({ ...filters, to: event.target.value })} /></label>
         <label>Customer<select value={filters.customerId || ''} onChange={(event) => setFilters({ ...filters, customerId: Number(event.target.value) || undefined })}><option value="">All customers</option>{customers.map((c) => <option key={c.id} value={c.id}>{c.partyName}</option>)}</select></label>
         <label>Financial year<select value={filters.financialYear || ''} onChange={(event) => setFilters({ ...filters, financialYear: event.target.value })}><option value="">All years</option>{years.map((year) => <option key={year}>{year}</option>)}</select></label>
-        <label>Status<select value={filters.status || ''} onChange={(event) => setFilters({ ...filters, status: event.target.value as InvoiceStatus | '' })}><option value="">All statuses</option><option>Paid</option><option>Part Paid</option><option>Unpaid</option></select></label>
+        <label>Settlement<select value={filters.status || ''} onChange={(event) => setFilters({ ...filters, status: event.target.value as InvoiceStatus | '' })}><option value="">All bills</option><option>Paid</option><option>Part Paid</option><option>Unpaid</option></select></label>
         <button className="btn-reset" onClick={() => setFilters({})}>Reset</button>
       </div>
-      {sorted.length ? <div className="table-scroll"><table><thead><tr>
-        <SortableTh label="INVOICE" sortKey="invoiceNumber" sort={sort} onToggle={toggle} />
-        <SortableTh label="DATE" sortKey="invoiceDate" sort={sort} onToggle={toggle} />
-        <SortableTh label="FY" sortKey="financialYear" sort={sort} onToggle={toggle} />
-        <SortableTh label="CUSTOMER" sortKey="partyName" sort={sort} onToggle={toggle} />
-        <SortableTh label="INVOICE AMOUNT" sortKey="totalAmount" sort={sort} onToggle={toggle} />
-        <SortableTh label="RECEIVED" sortKey="receivedAmount" sort={sort} onToggle={toggle} />
-        <SortableTh label="OUTSTANDING" sortKey="outstanding" sort={sort} onToggle={toggle} />
-        <SortableTh label="STATUS" sortKey="status" sort={sort} onToggle={toggle} />
-      </tr></thead><tbody>
-        {sorted.map((invoice) => <tr key={invoice.id} onClick={() => onInvoice(invoice)} className="clickable-row"><td><span className="doc-badge">#{invoice.invoiceNumber}</span></td><td>{formatDate(invoice.invoiceDate)}</td><td><span className="fy-pill">{invoice.financialYear}</span></td><td><strong>{invoice.partyName}</strong></td><td className="amount-cell">{currency(invoice.totalAmount)}</td><td className="amount-cell positive">{currency(invoice.receivedAmount)}</td><td className={invoice.outstanding > 0 ? 'amount-cell due-amount' : 'muted num-cell'}>{currency(invoice.outstanding)}</td><td><StatusBadge status={invoice.status} /></td></tr>)}
-      </tbody></table></div> : <EmptyState icon={BarChart3} title="No matching invoices" detail="Adjust the filters or create an invoice to get started." />}
+
+      <div className="register-tabs">
+        {([
+          ['register', `Voucher Register (${sorted.length})`],
+          ['monthly', `Month-Wise Trend (${monthlyData.length})`],
+          ['party', `Party-Wise Revenue (${partyData.length})`],
+          ['items', `Item-Wise Sales (${salesItems.length})`],
+        ] as const).map(([tabKey, label]) => (
+          <button
+            key={tabKey}
+            type="button"
+            className={`register-tab ${viewTab === tabKey ? 'active' : ''}`}
+            onClick={() => setViewTab(tabKey)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {viewTab === 'register' && (
+        sorted.length ? <div className="table-scroll"><table><thead><tr>
+          <SortableTh label="DATE" sortKey="invoiceDate" sort={sort} onToggle={toggle} />
+          <SortableTh label="BILL #" sortKey="invoiceNumber" sort={sort} onToggle={toggle} />
+          <SortableTh label="FY" sortKey="financialYear" sort={sort} onToggle={toggle} />
+          <SortableTh label="PARTY & GSTIN" sortKey="partyName" sort={sort} onToggle={toggle} />
+          <SortableTh label="ITEMS SOLD" sortKey="itemSummary" sort={sort} onToggle={toggle} />
+          <SortableTh label="QTY" sortKey="totalQuantity" sort={sort} onToggle={toggle} />
+          <SortableTh label="SALES VALUE" sortKey="totalAmount" sort={sort} onToggle={toggle} />
+          <SortableTh label="REALIZED" sortKey="receivedAmount" sort={sort} onToggle={toggle} />
+        </tr></thead><tbody>
+          {sorted.map((invoice) => (
+            <tr key={invoice.id} onClick={() => onInvoice(invoice)} className="clickable-row" title="Click to view bill print sheet">
+              <td>{formatDate(invoice.invoiceDate)}</td>
+              <td><span className="doc-badge">#{invoice.invoiceNumber}</span></td>
+              <td><span className="fy-pill">{invoice.financialYear}</span></td>
+              <td>
+                <strong>{invoice.partyName}</strong>
+                <small className="sub-cell">{invoice.gstNumber ? `GSTIN: ${invoice.gstNumber}` : 'Unregistered / Cash'}</small>
+              </td>
+              <td className="items-summary-cell" title={invoice.itemSummary || ''}>
+                {invoice.itemSummary || `${invoice.itemCount ?? 0} item(s)`}
+              </td>
+              <td className="num-cell">{(invoice.totalQuantity ?? 0).toLocaleString('en-IN')}</td>
+              <td className="amount-cell">{currency(invoice.totalAmount)}</td>
+              <td className="amount-cell positive">{currency(invoice.receivedAmount)}</td>
+            </tr>
+          ))}
+        </tbody></table></div> : <EmptyState icon={BarChart3} title="No matching sales entries" detail="Adjust the period filters or create an invoice to see revenue data." />
+      )}
+
+      {viewTab === 'monthly' && (
+        monthSort.sorted.length ? <div className="table-scroll"><table><thead><tr>
+          <SortableTh label="MONTH" sortKey="monthKey" sort={monthSort.sort} onToggle={monthSort.toggle} />
+          <SortableTh label="BILLS" sortKey="bills" sort={monthSort.sort} onToggle={monthSort.toggle} />
+          <SortableTh label="AVG BILL" sortKey="avgBill" sort={monthSort.sort} onToggle={monthSort.toggle} />
+          <SortableTh label="GROSS SALES" sortKey="sales" sort={monthSort.sort} onToggle={monthSort.toggle} />
+          <SortableTh label="COLLECTED" sortKey="received" sort={monthSort.sort} onToggle={monthSort.toggle} />
+          <SortableTh label="UNCOLLECTED" sortKey="outstanding" sort={monthSort.sort} onToggle={monthSort.toggle} />
+          <SortableTh label="REVENUE SHARE" sortKey="sharePct" sort={monthSort.sort} onToggle={monthSort.toggle} />
+        </tr></thead><tbody>
+          {monthSort.sorted.map((row) => (
+            <tr key={row.monthKey}>
+              <td><strong>{row.monthLabel}</strong></td>
+              <td className="num-cell">{row.bills}</td>
+              <td className="num-cell">{currency(row.avgBill)}</td>
+              <td className="amount-cell">{currency(row.sales)}</td>
+              <td className="amount-cell positive">{currency(row.received)}</td>
+              <td className={row.outstanding > 0 ? 'amount-cell due-amount' : 'muted num-cell'}>{currency(row.outstanding)}</td>
+              <td>
+                <div className="share-cell">
+                  <div className="share-track"><div className="share-fill" style={{ width: `${Math.min(100, row.sharePct)}%` }} /></div>
+                  <span>{row.sharePct.toFixed(1)}%</span>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody></table></div> : <EmptyState icon={BarChart3} title="No monthly data" detail="Adjust the date or status filters to view monthly performance." />
+      )}
+
+      {viewTab === 'party' && (
+        partySort.sorted.length ? <div className="table-scroll"><table><thead><tr>
+          <SortableTh label="CUSTOMER" sortKey="partyName" sort={partySort.sort} onToggle={partySort.toggle} />
+          <SortableTh label="BILLS" sortKey="bills" sort={partySort.sort} onToggle={partySort.toggle} />
+          <SortableTh label="GROSS REVENUE" sortKey="sales" sort={partySort.sort} onToggle={partySort.toggle} />
+          <SortableTh label="REVENUE SHARE" sortKey="sharePct" sort={partySort.sort} onToggle={partySort.toggle} />
+          <SortableTh label="COLLECTED" sortKey="received" sort={partySort.sort} onToggle={partySort.toggle} />
+          <SortableTh label="BALANCE DUE" sortKey="outstanding" sort={partySort.sort} onToggle={partySort.toggle} />
+        </tr></thead><tbody>
+          {partySort.sorted.map((row) => (
+            <tr key={row.customerId}>
+              <td>
+                <span className="customer-cell">
+                  <span className="mini-avatar">{initials(row.partyName)}</span>
+                  <span>
+                    <strong>{row.partyName}</strong>
+                    <small className="sub-cell">{row.gstNumber ? `GSTIN: ${row.gstNumber}` : 'Cash / Unregistered'}</small>
+                  </span>
+                </span>
+              </td>
+              <td className="num-cell">{row.bills}</td>
+              <td className="amount-cell">{currency(row.sales)}</td>
+              <td>
+                <div className="share-cell">
+                  <div className="share-track"><div className="share-fill" style={{ width: `${Math.min(100, row.sharePct)}%` }} /></div>
+                  <span>{row.sharePct.toFixed(1)}%</span>
+                </div>
+              </td>
+              <td className="amount-cell positive">{currency(row.received)}</td>
+              <td className={row.outstanding > 0 ? 'amount-cell due-amount' : 'muted num-cell'}>{currency(row.outstanding)}</td>
+            </tr>
+          ))}
+        </tbody></table></div> : <EmptyState icon={BarChart3} title="No customer sales data" detail="Adjust filters to rank customers by revenue contribution." />
+      )}
+
+      {viewTab === 'items' && (
+        itemSort.sorted.length ? <div className="table-scroll"><table><thead><tr>
+          <SortableTh label="ITEM / PRODUCT" sortKey="itemName" sort={itemSort.sort} onToggle={itemSort.toggle} />
+          <SortableTh label="CATEGORY" sortKey="category" sort={itemSort.sort} onToggle={itemSort.toggle} />
+          <SortableTh label="BILLS" sortKey="invoiceCount" sort={itemSort.sort} onToggle={itemSort.toggle} />
+          <SortableTh label="QTY SOLD" sortKey="totalQuantity" sort={itemSort.sort} onToggle={itemSort.toggle} />
+          <SortableTh label="AVG RATE" sortKey="avgRate" sort={itemSort.sort} onToggle={itemSort.toggle} />
+          <SortableTh label="TOTAL REVENUE" sortKey="totalRevenue" sort={itemSort.sort} onToggle={itemSort.toggle} />
+          <th>SHARE</th>
+        </tr></thead><tbody>
+          {itemSort.sorted.map((row) => {
+            const share = itemRevenueTotal > 0 ? (row.totalRevenue / itemRevenueTotal) * 100 : 0
+            return (
+              <tr key={row.itemName}>
+                <td><strong>{row.itemName}</strong></td>
+                <td>{row.category ? <span className="category-pill">{row.category}</span> : <span className="muted">—</span>}</td>
+                <td className="num-cell">{row.invoiceCount}</td>
+                <td className="num-cell"><strong>{row.totalQuantity.toLocaleString('en-IN')}</strong> <small className="muted">{row.unit}</small></td>
+                <td className="num-cell">{currency(row.avgRate)}</td>
+                <td className="amount-cell">{currency(row.totalRevenue)}</td>
+                <td>
+                  <div className="share-cell">
+                    <div className="share-track"><div className="share-fill green" style={{ width: `${Math.min(100, share)}%` }} /></div>
+                    <span>{share.toFixed(1)}%</span>
+                  </div>
+                </td>
+              </tr>
+            )
+          })}
+        </tbody></table></div> : <EmptyState icon={BarChart3} title="No item sales data" detail="No line items matched the active sales filters." />
+      )}
     </section>
   </>
 }
 
-function ReceiptsPage({ receipts, invoices, search, setSearch, onAdd }: {
-  receipts: Receipt[]; invoices: Invoice[]; search: string; setSearch: (value: string) => void; onAdd: () => void
+function ReceiptsPage({ receipts, invoices, search, setSearch, onAdd, onViewReceipt }: {
+  receipts: Receipt[]; invoices: Invoice[]; search: string; setSearch: (value: string) => void; onAdd: () => void; onViewReceipt: (receipt: Receipt) => void
 }) {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -1320,7 +2124,7 @@ function ReceiptsPage({ receipts, invoices, search, setSearch, onAdd }: {
   }), [])
   const { sorted, sort, toggle } = useTableSort(filtered, specs)
 
-  return <section className="card table-card"><PageTitle icon={Wallet} title="Payments received" detail={`${sorted.length} receipts shown · Click column headers to sort`} />
+  return <section className="card table-card"><PageTitle icon={Wallet} title="Payments received" detail={`${sorted.length} receipts shown · Click any row to preview or print payment receipt`} />
     <div className="summary-strip compact"><div><span>TOTAL COLLECTION</span><strong className="positive">{currency(sorted.reduce((sum, receipt) => sum + receipt.amount, 0))}</strong></div><div><span>OPEN INVOICES</span><strong>{invoices.filter((invoice) => invoice.outstanding > 0).length}</strong></div></div>
     <div className="table-toolbar"><div className="searchbox"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search receipt #, customer, invoice #, Cash/UPI/Bank…" /></div></div>
     {sorted.length ? <div className="table-scroll"><table><thead><tr>
@@ -1331,8 +2135,34 @@ function ReceiptsPage({ receipts, invoices, search, setSearch, onAdd }: {
       <SortableTh label="METHOD" sortKey="method" sort={sort} onToggle={toggle} />
       <SortableTh label="REFERENCE / REMARK" sortKey="reference" sort={sort} onToggle={toggle} />
       <SortableTh label="AMOUNT" sortKey="amount" sort={sort} onToggle={toggle} />
+      <th>ACTIONS</th>
     </tr></thead><tbody>
-      {sorted.map((receipt) => <tr key={receipt.id}><td><span className="doc-badge">RC-{receipt.financialYear}/{receipt.receiptNumber}</span></td><td>{formatDate(receipt.receiptDate)}</td><td><strong>{receipt.partyName}</strong></td><td>#{receipt.invoiceNumber} · {receipt.financialYear}</td><td><MethodBadge method={receipt.method} /></td><td>{receipt.reference || receipt.remarks || '—'}</td><td className="amount-cell positive">{currency(receipt.amount)}</td></tr>)}
+      {sorted.map((receipt) => {
+        const remaining = receipt.remainingAfterReceipt ?? 0
+        return (
+          <tr key={receipt.id} className="clickable-row" onClick={() => onViewReceipt(receipt)}>
+            <td><span className="doc-badge">RC-{receipt.financialYear}/{receipt.receiptNumber}</span></td>
+            <td>{formatDate(receipt.receiptDate)}</td>
+            <td><strong>{receipt.partyName}</strong></td>
+            <td>
+              <div><strong>#{receipt.invoiceNumber} · {receipt.invoiceFinancialYear || receipt.financialYear}</strong></div>
+              <small className="sub-cell">
+                {remaining > 0 ? `Part payment · ${currency(remaining)} left` : 'Settled in full'}
+              </small>
+            </td>
+            <td><MethodBadge method={receipt.method} /></td>
+            <td>{receipt.reference || receipt.remarks || '—'}</td>
+            <td className="amount-cell positive">{currency(receipt.amount)}</td>
+            <td>
+              <div className="inline-actions" onClick={(event) => event.stopPropagation()}>
+                <button className="small-action pay-action" title="Preview & print payment receipt" onClick={() => onViewReceipt(receipt)}>
+                  <Printer size={13} /> Receipt
+                </button>
+              </div>
+            </td>
+          </tr>
+        )
+      })}
     </tbody></table></div> : <EmptyState icon={Wallet} title={receipts.length ? 'No matching receipts' : 'No receipts yet'} detail={receipts.length ? 'Try another search query.' : 'Record a payment against an invoice to keep balances accurate.'} action={!receipts.length ? onAdd : undefined} actionLabel={!receipts.length ? 'Record receipt' : undefined} />}
   </section>
 }
@@ -1379,7 +2209,7 @@ function StatementPage({ customers, customerId, setCustomerId, from, setFrom, to
       </tr></thead><tbody>
         {sorted.map((entry, index) => <tr key={`${entry.reference}-${index}`}><td>{entry.date ? formatDate(entry.date) : '—'}</td><td><span className={`ledger-type ${entry.type === 'Receipt' ? 'receipt-type' : ''}`}>{entry.type}</span></td><td><strong>{entry.reference}</strong></td><td>{entry.description}</td><td className="num-cell">{entry.debit > 0 ? currency(entry.debit) : '—'}</td><td className="amount-cell positive">{entry.credit > 0 ? currency(entry.credit) : '—'}</td><td className="amount-cell">{currency(entry.balance)}</td></tr>)}
       </tbody></table></div>
-      <div className="statement-actions"><span>{entries.length - 1} ledger entries · Click column headers to sort</span><button className="btn btn-outline btn-sm" onClick={() => onPrint(sorted)}><Printer size={15} /> Preview & Export PDF</button></div>
+      <div className="statement-actions"><span>{entries.length - 1} ledger entries · Exported PDF keeps chronological order</span><button className="btn btn-outline btn-sm" onClick={() => onPrint(entries)}><Printer size={15} /> Preview & Export PDF</button></div>
     </section>}
     {!customer && <EmptyState icon={BookOpen} title="Select a customer" detail="Choose a customer and date range to view their statement." />}
   </>
@@ -1408,16 +2238,21 @@ function SettingsPage({ settings, setSettings, onSave, onError, onImport, onBack
         <div className="form-grid"><label>Mobile number<input value={settings.businessMobile} onChange={(event) => update('businessMobile', event.target.value)} /></label><label>GST number<input value={settings.businessGst} onChange={(event) => update('businessGst', event.target.value)} /></label></div>
         <label>Invoice thank-you note<input value={settings.thankYouNote} onChange={(event) => update('thankYouNote', event.target.value)} /></label>
         <div className="logo-setting">
-          <div className="logo-preview"><img src={settings.logoData || '/sas-logo.png'} alt="Company logo" /></div>
-          <div><strong>Company logo</strong><small>Printed on invoices. PNG, JPG or WebP.</small></div>
-          <button className="btn btn-outline btn-sm" onClick={() => void chooseLogo()}><Upload size={15} /> Choose logo</button>
+          <div className="logo-preview"><img src={resolveAssetUrl(settings.logoData, koshadhyakshaLogoUrl)} alt="Company logo" /></div>
+          <div><strong>Company logo</strong><small>Printed on invoices &amp; watermark. PNG, JPG or WebP.</small></div>
+          <div className="inline-actions">
+            {!isDefaultLogoSetting(settings.logoData) && (
+              <button className="btn btn-outline btn-sm" onClick={() => update('logoData', DEFAULT_LOGO_ASSET)}>Default</button>
+            )}
+            <button className="btn btn-outline btn-sm" onClick={() => void chooseLogo()}><Upload size={15} /> Choose logo</button>
+          </div>
         </div>
         <div className="logo-setting">
-          <div className="logo-preview director-preview"><img src={settings.directorImage || '/director-photo.jpg'} alt="Director photo" /></div>
+          <div className="logo-preview director-preview"><img src={resolveAssetUrl(settings.directorImage, directorPhotoUrl)} alt="Director photo" /></div>
           <div><strong>Director's image</strong><small>Displayed prominently in the top-right corner.</small></div>
           <div className="inline-actions">
-            {settings.directorImage && settings.directorImage !== '/director-photo.jpg' && (
-              <button className="btn btn-outline btn-sm" onClick={() => update('directorImage', '/director-photo.jpg')}>Default</button>
+            {!isDefaultDirectorSetting(settings.directorImage) && (
+              <button className="btn btn-outline btn-sm" onClick={() => update('directorImage', DEFAULT_DIRECTOR_ASSET)}>Default</button>
             )}
             <button className="btn btn-outline btn-sm" onClick={() => void chooseDirector()}><Upload size={15} /> Choose photo</button>
           </div>
@@ -1476,16 +2311,265 @@ function CustomerModal({ value, errorMessage, saving, onChange, onClose, onSave 
       <label>Party name <em>*</em><input autoFocus required maxLength={150} value={value.partyName} onChange={(event) => change('partyName', event.target.value)} placeholder="e.g. Anant Traders" /></label>
       <label>Address<textarea rows={3} value={value.address} onChange={(event) => change('address', event.target.value)} placeholder="Street, area, city and PIN code" /></label>
       <div className="form-grid"><label>Mobile number<input inputMode="tel" value={value.mobile} onChange={(event) => change('mobile', event.target.value)} placeholder="+91" /></label><label>GST number <span className="optional">Optional</span><input value={value.gstNumber} onChange={(event) => change('gstNumber', event.target.value.toUpperCase())} maxLength={20} /></label></div>
-      <label>Opening balance <span className="optional">Amount due before using SAS Billing</span><div className="money-input"><span>₹</span><DecimalInput min={0} step="0.01" value={value.openingBalance} onChange={(num) => change('openingBalance', num)} /></div></label>
+      <label>Opening balance <span className="optional">Amount due before using Koshadhyaksha</span><div className="money-input"><span>₹</span><DecimalInput min={0} step="0.01" value={value.openingBalance} onChange={(num) => change('openingBalance', num)} /></div></label>
       {errorMessage && <div className="modal-error" role="alert"><AlertCircle size={16} /><span>{errorMessage}</span></div>}
       <div className="modal-actions"><button type="button" className="btn btn-outline" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={saving}><Check size={16} /> {saving ? 'Saving…' : 'Save customer'}</button></div>
     </form>
   </Modal>
 }
 
-function InvoiceModal({ value, customers, recentItems, errorMessage, saving, onChange, onClearError, onValidationError, onDiscardDraft, onClose, onSave }: {
+function ProductModal({ value, categories, errorMessage, saving, onChange, onClose, onSave }: {
+  value: ProductInput
+  categories: string[]
+  errorMessage: string
+  saving: boolean
+  onChange: (value: ProductInput) => void
+  onClose: () => void
+  onSave: (value: ProductInput, addAnother: boolean) => void
+}) {
+  const change = (key: keyof ProductInput, next: string | number) => onChange({ ...value, [key]: next })
+  return <Modal title={value.id ? 'Edit product' : 'Add product & rate'} subtitle="Default rate auto-fills on invoices (still editable anytime)" onClose={onClose} wide={false}>
+    <form onSubmit={(event) => { event.preventDefault(); onSave(value, false) }} className="modal-form">
+      <label>Product / item name <em>*</em><input autoFocus required maxLength={200} value={value.itemName} onChange={(event) => change('itemName', event.target.value)} placeholder="e.g. Black Phenyl 5L" /></label>
+      <label>Category <span className="optional">Optional</span><input list="sas-product-categories" maxLength={100} value={value.category} onChange={(event) => change('category', event.target.value)} placeholder="e.g. Cleaning Chemicals, Disposables, Mops" /></label>
+      <datalist id="sas-product-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+      <datalist id="sas-modal-units">{unitOptions.map((unit) => <option key={unit} value={unit} />)}</datalist>
+      <div className="form-grid">
+        <label>Default unit<input list="sas-modal-units" maxLength={30} value={value.unit} onChange={(event) => change('unit', event.target.value)} placeholder="Nos" /></label>
+        <label>Default rate (₹) <em>*</em><div className="money-input"><span>₹</span><DecimalInput min={0} step="0.01" value={value.rate} onChange={(num) => change('rate', num)} /></div></label>
+      </div>
+      {errorMessage && <div className="modal-error" role="alert"><AlertCircle size={16} /><span>{errorMessage}</span></div>}
+      <div className="modal-actions">
+        <button type="button" className="btn btn-outline" onClick={onClose}>Cancel</button>
+        {!value.id && (
+          <button type="button" className="btn btn-outline" disabled={saving} onClick={() => onSave(value, true)}>
+            <Plus size={15} /> Save &amp; add another
+          </button>
+        )}
+        <button className="btn btn-primary" disabled={saving}><Check size={16} /> {saving ? 'Saving…' : 'Save product'}</button>
+      </div>
+    </form>
+  </Modal>
+}
+
+function BulkProductModal({ categories, errorMessage, saving, onClearError, onValidationError, onClose, onSave }: {
+  categories: string[]
+  errorMessage: string
+  saving: boolean
+  onClearError: () => void
+  onValidationError: (msg: string) => void
+  onClose: () => void
+  onSave: (rows: ProductInput[], updateExisting: boolean) => void
+}) {
+  const makeRow = (): ProductInput => ({ itemName: '', category: '', unit: 'Nos', rate: 0 })
+  const [rows, setRows] = useState<ProductInput[]>(() => Array.from({ length: 5 }, makeRow))
+  const [updateExisting, setUpdateExisting] = useState(true)
+
+  const setRow = (index: number, patch: Partial<ProductInput>) => {
+    onClearError()
+    setRows((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)))
+  }
+
+  const addMoreRows = (count = 5) => {
+    setRows((prev) => [...prev, ...Array.from({ length: count }, makeRow)])
+  }
+
+  const handleSave = () => {
+    const filled = rows.filter((r) => r.itemName.trim().length > 0)
+    if (!filled.length) {
+      onValidationError('Enter at least one product name before saving.')
+      return
+    }
+    if (filled.some((r) => r.rate < 0)) {
+      onValidationError('Rates cannot be negative.')
+      return
+    }
+    onSave(filled, updateExisting)
+  }
+
+  return <Modal title="Bulk add products & rates" subtitle="Quickly enter multiple regular items in one go" onClose={onClose} wide>
+    <div className="invoice-modal-body">
+      <div className="line-items-heading">
+        <div><strong>Enter your regular stock list</strong><small>Blank rows are ignored · You can adjust rates anytime later or during billing</small></div>
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => addMoreRows(5)}><Plus size={15} /> Add 5 rows</button>
+      </div>
+      <datalist id="sas-bulk-categories">{categories.map((c) => <option key={c} value={c} />)}</datalist>
+      <datalist id="sas-bulk-units">{unitOptions.map((u) => <option key={u} value={u} />)}</datalist>
+      <div className="bulk-item-head"><span>#</span><span>PRODUCT / ITEM NAME</span><span>CATEGORY (OPTIONAL)</span><span>UNIT</span><span>DEFAULT RATE (₹)</span><span /></div>
+      <div className="bulk-item-list">
+        {rows.map((row, index) => (
+          <div className="bulk-item-row" key={index}>
+            <span className="row-index">{index + 1}</span>
+            <input aria-label="Product name" value={row.itemName} onChange={(e) => setRow(index, { itemName: e.target.value })} placeholder="e.g. Dishwash Gel 5L" />
+            <input aria-label="Category" list="sas-bulk-categories" value={row.category} onChange={(e) => setRow(index, { category: e.target.value })} placeholder="Category" />
+            <input aria-label="Unit" list="sas-bulk-units" value={row.unit} onChange={(e) => setRow(index, { unit: e.target.value })} placeholder="Nos" />
+            <DecimalInput ariaLabel="Default rate" min={0} step="0.01" allowEmptyZero placeholder="0.00" value={row.rate} onChange={(num) => setRow(index, { rate: num })} onEnter={() => { if (index === rows.length - 1) addMoreRows(1) }} />
+            <button type="button" className="icon-btn danger-icon" aria-label="Remove row" disabled={rows.length === 1} onClick={() => setRows((prev) => prev.filter((_, i) => i !== index))}><Trash2 size={16} /></button>
+          </div>
+        ))}
+      </div>
+      <label className="bulk-checkbox">
+        <input type="checkbox" checked={updateExisting} onChange={(e) => setUpdateExisting(e.target.checked)} />
+        <span>Update unit &amp; rate if a product name already exists in Item Master</span>
+      </label>
+      {errorMessage && <div className="modal-error" role="alert"><AlertCircle size={16} /><span>{errorMessage}</span></div>}
+      <div className="modal-actions">
+        <span className="draft-hint">{rows.filter((r) => r.itemName.trim()).length} item(s) ready to save</span>
+        <button type="button" className="btn btn-outline" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn btn-primary" disabled={saving} onClick={handleSave}><Check size={16} /> {saving ? 'Saving…' : 'Save all products'}</button>
+      </div>
+    </div>
+  </Modal>
+}
+
+function ItemNameCombobox({
+  inputRef,
+  value,
+  products,
+  recentItems,
+  autoAddNewItems,
+  onChangeText,
+  onPickProduct,
+  onPickRecent,
+}: {
+  inputRef?: React.Ref<HTMLInputElement>
+  value: string
+  products: Product[]
+  recentItems: string[]
+  autoAddNewItems: boolean
+  onChangeText: (text: string) => void
+  onPickProduct: (product: Product) => void
+  onPickRecent: (name: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [highlight, setHighlight] = useState(-1)
+
+  const trimmed = value.trim()
+  const exactInCatalog = useMemo(
+    () => Boolean(trimmed) && products.some((p) => p.itemName.trim().toLocaleLowerCase() === trimmed.toLocaleLowerCase()),
+    [products, trimmed],
+  )
+  const suggestions = useMemo<ItemSuggestion[]>(
+    () => matchCatalogItems(value, products, recentItems, 12),
+    [value, products, recentItems],
+  )
+
+  const pick = (item: ItemSuggestion) => {
+    if (item.kind === 'product') onPickProduct(item.product)
+    else onPickRecent(item.name)
+    setOpen(false)
+    setHighlight(-1)
+  }
+
+  const showMenu = open && (suggestions.length > 0 || trimmed.length >= 2)
+
+  return (
+    <div className="item-combo">
+      <input
+        ref={inputRef}
+        aria-label="Item name"
+        value={value}
+        placeholder="Type item name or keyword…"
+        onFocus={() => { setOpen(true); setHighlight(-1) }}
+        onBlur={() => setOpen(false)}
+        onChange={(event) => {
+          onChangeText(event.target.value)
+          setOpen(true)
+          setHighlight(-1)
+        }}
+        onKeyDown={(event) => {
+          if (!open || !suggestions.length) return
+          if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            setHighlight((prev) => (prev + 1) % suggestions.length)
+          } else if (event.key === 'ArrowUp') {
+            event.preventDefault()
+            setHighlight((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1))
+          } else if (event.key === 'Enter' && highlight >= 0 && suggestions[highlight]) {
+            event.preventDefault()
+            pick(suggestions[highlight])
+          } else if (event.key === 'Escape') {
+            event.stopPropagation()
+            setOpen(false)
+            setHighlight(-1)
+          }
+        }}
+      />
+      {showMenu && (
+        <div className="item-suggest-menu" role="listbox">
+          {suggestions.map((entry, idx) => {
+            const key = entry.kind === 'product' ? `p-${entry.product.id}` : `r-${entry.name}`
+            const badge = entry.matchType === 'typo'
+              ? { label: 'Typo match', cls: 'typo' }
+              : entry.matchType === 'semantic'
+                ? { label: 'Similar nature', cls: 'semantic' }
+                : null
+
+            if (entry.kind === 'product') {
+              const subtext = [entry.product.category, entry.reason].filter(Boolean).join(' · ')
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`item-suggest-option ${idx === highlight ? 'highlighted' : ''}`}
+                  onMouseDown={(event) => {
+                    event.preventDefault()
+                    pick(entry)
+                  }}
+                >
+                  <span className="suggest-main">
+                    <span className="suggest-title-row">
+                      <strong>{entry.product.itemName}</strong>
+                      {badge && <span className={`suggest-badge ${badge.cls}`}>{badge.label}</span>}
+                    </span>
+                    {subtext && <small>{subtext}</small>}
+                  </span>
+                  <span className="suggest-rate">{currency(entry.product.rate)} / {entry.product.unit}</span>
+                </button>
+              )
+            }
+
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`item-suggest-option ${idx === highlight ? 'highlighted' : ''}`}
+                onMouseDown={(event) => {
+                  event.preventDefault()
+                  pick(entry)
+                }}
+              >
+                <span className="suggest-main">
+                  <span className="suggest-title-row">
+                    <strong>{entry.name}</strong>
+                    {badge && <span className={`suggest-badge ${badge.cls}`}>{badge.label}</span>}
+                  </span>
+                  {entry.reason && <small>{entry.reason}</small>}
+                </span>
+                <span className="suggest-tag">Past item</span>
+              </button>
+            )
+          })}
+          {trimmed.length >= 2 && !exactInCatalog && (
+            <div className={`suggest-new-hint ${suggestions.length === 0 ? 'standalone' : ''}`}>
+              <span className="suggest-new-plus">+</span>
+              <span>
+                <strong>&ldquo;{trimmed}&rdquo;</strong>
+                {suggestions.length === 0 ? ' · no catalog match — ' : ' · new item — '}
+                {autoAddNewItems ? 'will auto-save to Item Master on save' : 'one-off item (not saved to Item Master)'}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function InvoiceModal({ value, customers, products, recentItems, errorMessage, saving, onChange, onClearError, onValidationError, onDiscardDraft, onClose, onUpdateProduct, onSave }: {
   value: InvoiceDraftState
   customers: Customer[]
+  products: Product[]
   recentItems: string[]
   errorMessage: string
   saving: boolean
@@ -1494,9 +2578,12 @@ function InvoiceModal({ value, customers, recentItems, errorMessage, saving, onC
   onValidationError: (message: string) => void
   onDiscardDraft: () => void
   onClose: () => void
-  onSave: (value: InvoiceDraftState, print: boolean, instantPayment: InstantPayment) => void
+  onUpdateProduct: (product: Product, rate: number, unit: string) => Promise<void>
+  onSave: (value: InvoiceDraftState, print: boolean, instantPayment: InstantPayment, autoAddNewItems: boolean) => void
 }) {
   const [instantPayment, setInstantPayment] = useState<InstantPayment>('None')
+  const [autoAddNewItems, setAutoAddNewItems] = useState(true)
+  const [updatingMasterIndex, setUpdatingMasterIndex] = useState<number | null>(null)
   const total = value.items.reduce((sum, item) => sum + item.quantity * item.rate, 0)
   const customer = customers.find((c) => c.id === value.customerId)
   const hasReceipts = Boolean(value.id && (value.receivedAmount ?? 0) > 0)
@@ -1504,6 +2591,18 @@ function InvoiceModal({ value, customers, recentItems, errorMessage, saving, onC
   const fyMismatch = hasReceipts && value.financialYear && targetFy !== value.financialYear
   const lastInputRef = useRef<HTMLInputElement | null>(null)
   const [focusNewRow, setFocusNewRow] = useState(false)
+  const productByName = useMemo(
+    () => new Map(products.map((p) => [p.itemName.trim().toLocaleLowerCase(), p])),
+    [products],
+  )
+  const newItemCount = useMemo(() => {
+    const seen = new Set<string>()
+    for (const item of value.items) {
+      const key = item.itemName.trim().toLocaleLowerCase()
+      if (key && !productByName.has(key)) seen.add(key)
+    }
+    return seen.size
+  }, [value.items, productByName])
 
   useEffect(() => {
     if (focusNewRow && lastInputRef.current) {
@@ -1545,14 +2644,14 @@ function InvoiceModal({ value, customers, recentItems, errorMessage, saving, onC
       onValidationError(`This invoice has payments recorded in FY ${value.financialYear}, so the date must stay within FY ${value.financialYear}.`)
       return
     }
-    onSave(value, print, instantPayment)
+    onSave(value, print, instantPayment, autoAddNewItems)
   }
 
   const modalTitle = value.id
     ? `Edit Invoice #${value.invoiceNumber ?? value.id}${value.financialYear ? ` · FY ${value.financialYear}` : ''}`
     : 'Create invoice'
 
-  return <Modal title={modalTitle} subtitle={value.id ? 'Update customer, date, items or notes' : 'SAS Billing · Local data'} onClose={onClose} wide>
+  return <Modal title={modalTitle} subtitle={value.id ? 'Update customer, date, items or notes' : 'Koshadhyaksha · Local data'} onClose={onClose} wide>
     <div className="invoice-modal-body">
       {!customers.length && (
         <div className="modal-warning">
@@ -1616,60 +2715,98 @@ function InvoiceModal({ value, customers, recentItems, errorMessage, saving, onC
 
       <div className="invoice-item-head"><span>ITEM NAME</span><span>QUANTITY</span><span>UNIT</span><span>RATE (₹)</span><span>AMOUNT</span><span /></div>
       <datalist id="sas-unit-options">{unitOptions.map((unit) => <option key={unit} value={unit} />)}</datalist>
-      <datalist id="sas-item-suggestions">{recentItems.map((name) => <option key={name} value={name} />)}</datalist>
 
       <div className="invoice-item-list">
-        {value.items.map((item, index) => (
-          <div className="invoice-item-row" key={index}>
-            <input
-              ref={index === value.items.length - 1 ? lastInputRef : undefined}
-              aria-label="Item name"
-              list="sas-item-suggestions"
-              value={item.itemName}
-              onChange={(event) => setItem(index, { itemName: event.target.value })}
-              placeholder="Item or service"
-            />
-            <DecimalInput
-              ariaLabel="Quantity"
-              min={0.001}
-              step="any"
-              value={item.quantity}
-              onChange={(num) => setItem(index, { quantity: num })}
-            />
-            <input
-              aria-label="Unit"
-              list="sas-unit-options"
-              value={item.unit}
-              onChange={(event) => setItem(index, { unit: event.target.value })}
-              placeholder="Nos"
-            />
-            <DecimalInput
-              ariaLabel="Rate"
-              min={0}
-              step="0.01"
-              allowEmptyZero
-              placeholder="0.00"
-              value={item.rate}
-              onChange={(num) => setItem(index, { rate: num })}
-              onEnter={addLine}
-            />
-            <strong>{currency(item.quantity * item.rate)}</strong>
-            <button
-              className="icon-btn danger-icon"
-              type="button"
-              aria-label="Remove item"
-              disabled={value.items.length === 1}
-              onClick={() => onChange({ ...value, items: value.items.filter((_, i) => i !== index) })}
-            >
-              <Trash2 size={16} />
-            </button>
-          </div>
-        ))}
+        {value.items.map((item, index) => {
+          const trimmedName = item.itemName.trim()
+          const matchedMaster = trimmedName ? productByName.get(trimmedName.toLocaleLowerCase()) : undefined
+          const rateDiffers = Boolean(matchedMaster && Math.abs(item.rate - matchedMaster.rate) > 0.005)
+          const isNewCatalogItem = Boolean(trimmedName.length >= 2 && !matchedMaster)
+
+          return (
+            <div className="invoice-item-row" key={index}>
+              <ItemNameCombobox
+                inputRef={index === value.items.length - 1 ? lastInputRef : undefined}
+                value={item.itemName}
+                products={products}
+                recentItems={recentItems}
+                autoAddNewItems={autoAddNewItems}
+                onChangeText={(text) => {
+                  const matched = productByName.get(text.trim().toLocaleLowerCase())
+                  if (matched && item.rate === 0) {
+                    setItem(index, { itemName: text, unit: matched.unit, rate: matched.rate })
+                  } else {
+                    setItem(index, { itemName: text })
+                  }
+                }}
+                onPickProduct={(prod) => setItem(index, { itemName: prod.itemName, unit: prod.unit, rate: prod.rate })}
+                onPickRecent={(name) => setItem(index, { itemName: name })}
+              />
+              <DecimalInput
+                ariaLabel="Quantity"
+                min={0.001}
+                step="any"
+                value={item.quantity}
+                onChange={(num) => setItem(index, { quantity: num })}
+              />
+              <input
+                aria-label="Unit"
+                list="sas-unit-options"
+                value={item.unit}
+                onChange={(event) => setItem(index, { unit: event.target.value })}
+                placeholder="Nos"
+              />
+              <DecimalInput
+                ariaLabel="Rate"
+                min={0}
+                step="0.01"
+                allowEmptyZero
+                placeholder="0.00"
+                value={item.rate}
+                onChange={(num) => setItem(index, { rate: num })}
+                onEnter={addLine}
+              />
+              <strong>{currency(item.quantity * item.rate)}</strong>
+              <button
+                className="icon-btn danger-icon"
+                type="button"
+                aria-label="Remove item"
+                disabled={value.items.length === 1}
+                onClick={() => onChange({ ...value, items: value.items.filter((_, i) => i !== index) })}
+              >
+                <Trash2 size={16} />
+              </button>
+              {rateDiffers && matchedMaster ? (
+                <div className="invoice-row-sync-note rate-diff">
+                  <span>
+                    Item Master default: <strong>{currency(matchedMaster.rate)} / {matchedMaster.unit}</strong> · Bill keeps your rate {currency(item.rate)}
+                  </span>
+                  {item.rate > 0 && (
+                    <button
+                      type="button"
+                      className="sync-mini-btn"
+                      disabled={updatingMasterIndex === index}
+                      onClick={() => {
+                        setUpdatingMasterIndex(index)
+                        void onUpdateProduct(matchedMaster, item.rate, item.unit).finally(() => setUpdatingMasterIndex(null))
+                      }}
+                    >
+                      {updatingMasterIndex === index ? 'Updating…' : `Update Master to ${currency(item.rate)}`}
+                    </button>
+                  )}
+                </div>
+              ) : isNewCatalogItem && autoAddNewItems ? (
+                <div className="invoice-row-sync-note new-item">
+                  <span>New item — saves automatically to <strong>Item Master</strong> ({currency(item.rate)} / {item.unit.trim() || 'Nos'})</span>
+                </div>
+              ) : null}
+            </div>
+          )
+        })}
       </div>
 
-      <div className="invoice-total">
-        <div className="total-notes">
-          <label>Notes<textarea rows={2} value={value.notes} onChange={(event) => onChange({ ...value, notes: event.target.value })} placeholder="Optional note for this invoice" /></label>
+      <div className={`invoice-total ${value.id ? 'is-editing' : ''}`}>
+        <div className="invoice-toggles-row">
           {!value.id && (
             <div className="instant-pay-bar">
               <span>Payment now:</span>
@@ -1685,6 +2822,24 @@ function InvoiceModal({ value, customers, recentItems, errorMessage, saving, onC
               ))}
             </div>
           )}
+          <label className="auto-sync-toggle">
+            <input type="checkbox" checked={autoAddNewItems} onChange={(event) => setAutoAddNewItems(event.target.checked)} />
+            <span>
+              Auto-save new items to Item Master
+              {newItemCount > 0 && <em> ({newItemCount} new)</em>}
+            </span>
+          </label>
+        </div>
+        <div className="total-notes">
+          <label>
+            Notes
+            <textarea
+              rows={2}
+              value={value.notes}
+              onChange={(event) => onChange({ ...value, notes: event.target.value })}
+              placeholder="Optional note for this invoice"
+            />
+          </label>
         </div>
         <div className="total-box">
           <div>
@@ -1775,6 +2930,12 @@ function InvoicePreview({ invoice, settings, onClose, onEdit, onReceive, onSaveP
 }) {
   const isTaxInvoice = Boolean(settings?.businessGst?.trim())
   const billedAt = formatLocalTimestamp(invoice.createdAt)
+  const companyName = settings?.businessName?.trim() || 'Koshadhyaksha'
+  const billLogoSrc = resolveAssetUrl(settings?.logoData, koshadhyakshaLogoUrl)
+  const rawThanks = (settings?.thankYouNote || 'Thank you for your business.').trim()
+  const thanksSentence = /[.!?]$/.test(rawThanks) ? rawThanks : `${rawThanks}.`
+  const MIN_BILL_ROWS = 10
+  const emptyRowCount = Math.max(0, MIN_BILL_ROWS - invoice.items.length)
   return <div className="preview-overlay">
     <div className="preview-toolbar">
       <div>
@@ -1793,11 +2954,14 @@ function InvoicePreview({ invoice, settings, onClose, onEdit, onReceive, onSaveP
       </div>
     </div>
     <article className="print-invoice">
+      <div className="invoice-watermark" aria-hidden="true">
+        <img src={billLogoSrc} alt="" />
+      </div>
       <div className="invoice-accent-strip" />
       <div className="print-brand">
-        <div className="print-logo-box"><img src={settings?.logoData || '/sas-logo.png'} alt="SAS" /></div>
+        <div className="print-logo-box"><img src={billLogoSrc} alt={companyName} /></div>
         <div className="print-company-info">
-          <h1>{settings?.businessName || 'SAS'}</h1>
+          <h1>{companyName}</h1>
           {settings?.businessAddress && <p>{settings.businessAddress}</p>}
           <div className="print-company-contacts">
             {settings?.businessMobile && <span>Mobile No.: {settings.businessMobile}</span>}
@@ -1828,7 +2992,14 @@ function InvoicePreview({ invoice, settings, onClose, onEdit, onReceive, onSaveP
 
       <table className="print-items">
         <thead>
-          <tr><th>Sr.</th><th>Item description</th><th className="num-col">Qty</th><th>Unit</th><th className="num-col">Rate</th><th className="num-col">Amount</th></tr>
+          <tr>
+            <th className="sr-col">Sr.</th>
+            <th>Item description</th>
+            <th className="num-col qty-col">Qty</th>
+            <th className="unit-col">Unit</th>
+            <th className="num-col rate-col">Rate</th>
+            <th className="num-col amt-col">Amount</th>
+          </tr>
         </thead>
         <tbody>
           {invoice.items.map((item, i) => (
@@ -1839,6 +3010,16 @@ function InvoicePreview({ invoice, settings, onClose, onEdit, onReceive, onSaveP
               <td>{item.unit}</td>
               <td className="num-col">{currency(item.rate)}</td>
               <td className="num-col"><strong>{currency(item.amount)}</strong></td>
+            </tr>
+          ))}
+          {Array.from({ length: emptyRowCount }, (_, idx) => (
+            <tr key={`empty-${idx}`} className="print-empty-row" aria-hidden="true">
+              <td>&nbsp;</td>
+              <td />
+              <td />
+              <td />
+              <td />
+              <td />
             </tr>
           ))}
         </tbody>
@@ -1872,13 +3053,185 @@ function InvoicePreview({ invoice, settings, onClose, onEdit, onReceive, onSaveP
         </div>
       </div>
 
-      <div className="print-footer-row">
-        <div className="print-thanks-block">
-          <div className="print-thanks">{settings?.thankYouNote || 'Thank you for your business.'}</div>
-          <small>This is a computer-generated invoice from {settings?.businessName || 'SAS'}.</small>
+      <div className="print-footer-band">
+        <div className="footer-sig-box footer-sig-left">
+          <div className="footer-sig-line" />
+          <span>Receiver&apos;s Signature</span>
         </div>
-        <div className="print-signature">For {settings?.businessName || 'SAS'}<span>Authorised Signatory</span></div>
+        <div className="footer-center-note">
+          {thanksSentence} Computer-generated invoice from {companyName}.
+        </div>
+        <div className="footer-sig-box footer-sig-right">
+          <strong className="footer-company-for">For {companyName}</strong>
+          <div className="footer-sig-space" />
+          <div className="footer-sig-line" />
+          <span>Authorised Signatory</span>
+        </div>
       </div>
+    </article>
+  </div>
+}
+
+function ReceiptPreview({ receipt, settings, onClose, onOpenInvoice, onSavePdf, onPrintPreview, onOpenPrint }: {
+  receipt: Receipt
+  settings: BusinessSettings | null
+  onClose: () => void
+  onOpenInvoice: () => void
+  onSavePdf: () => void
+  onPrintPreview: () => void
+  onOpenPrint: () => void
+}) {
+  const companyName = settings?.businessName?.trim() || 'Koshadhyaksha'
+  const billLogoSrc = resolveAssetUrl(settings?.logoData, koshadhyakshaLogoUrl)
+  const rawThanks = (settings?.thankYouNote || 'Thank you for your payment.').trim()
+  const thanksSentence = /[.!?]$/.test(rawThanks) ? rawThanks : `${rawThanks}.`
+  const recordedTime = formatLocalTimeOnly(receipt.createdAt)
+  const invoiceFy = receipt.invoiceFinancialYear || receipt.financialYear
+  const invoiceTotal = receipt.invoiceTotal ?? receipt.amount
+  const paidBefore = receipt.paidBeforeReceipt ?? 0
+  const remainingAfter = receipt.remainingAfterReceipt ?? 0
+  const currentOutstanding = receipt.currentOutstanding ?? remainingAfter
+  const isFullSinglePayment = remainingAfter <= 0.005 && paidBefore <= 0.005
+  const isFinalSettlement = remainingAfter <= 0.005 && paidBefore > 0.005
+  const partyDetails = [
+    receipt.customerAddress?.trim(),
+    receipt.customerMobile?.trim() ? `Mob: ${receipt.customerMobile.trim()}` : '',
+    receipt.customerGst?.trim() ? `GSTIN: ${receipt.customerGst.trim()}` : '',
+  ].filter(Boolean).join(' | ')
+
+  return <div className="preview-overlay">
+    <div className="preview-toolbar">
+      <div>
+        <strong>Receipt RC-{receipt.financialYear}/{receipt.receiptNumber} · {receipt.partyName}</strong>
+        <small>Against Invoice #{receipt.invoiceNumber} ({invoiceFy}) · {formatDate(receipt.receiptDate)} · {receipt.method}</small>
+      </div>
+      <div className="preview-actions">
+        <button className="btn btn-outline" onClick={onOpenInvoice}><FileText size={15} /> View Invoice #{receipt.invoiceNumber}</button>
+        <button className="btn btn-outline" onClick={onSavePdf}><FileDown size={16} /> Save PDF</button>
+        <button className="btn btn-outline" onClick={onPrintPreview}><Eye size={16} /> Print Preview</button>
+        <button className="btn btn-primary" onClick={onOpenPrint}><Printer size={16} /> Print</button>
+        <button className="icon-btn" aria-label="Close receipt preview" onClick={onClose}><X size={18} /></button>
+      </div>
+    </div>
+
+    <article className="print-receipt">
+      <div className="receipt-accent-strip" />
+      <div className="invoice-watermark receipt-watermark" aria-hidden="true">
+        <img src={billLogoSrc} alt="" />
+      </div>
+
+      <header className="receipt-header">
+        <div className="receipt-brand-col">
+          <div className="receipt-brand-row">
+            <div className="receipt-logo-box"><img src={billLogoSrc} alt={companyName} /></div>
+            <div>
+              <h1>{companyName}</h1>
+              {settings?.businessAddress && <p>{settings.businessAddress}</p>}
+              {(settings?.businessMobile || settings?.businessGst) && (
+                <div className="receipt-company-contacts">
+                  {settings?.businessMobile && <span>Mobile No.: {settings.businessMobile}</span>}
+                  {settings?.businessGst && <span>GSTIN: {settings.businessGst}</span>}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="receipt-meta-col">
+          <span className="receipt-title-badge">
+            {receipt.method.toUpperCase()} RECEIPT <Check size={15} strokeWidth={3} />
+          </span>
+          <div className="receipt-meta-lines">
+            <div><span>Receipt No.:</span> <strong>RC-{receipt.financialYear}/{receipt.receiptNumber}</strong></div>
+            <div><span>Date:</span> <strong>{formatDate(receipt.receiptDate)}{recordedTime ? `, ${recordedTime}` : ''}</strong></div>
+          </div>
+        </div>
+      </header>
+
+      <div className="receipt-ledger-rows">
+        <div className="receipt-row">
+          <div className="receipt-row-label">Received with thanks from:</div>
+          <div className="receipt-row-value">
+            <strong className="receipt-party-name">{receipt.partyName}</strong>
+            {partyDetails && <small className="receipt-party-sub">{partyDetails}</small>}
+          </div>
+        </div>
+
+        <div className="receipt-row">
+          <div className="receipt-row-label">The sum of Rupees:</div>
+          <div className="receipt-row-value">
+            <strong className="receipt-words">{numberToIndianWords(receipt.amount)}</strong>
+          </div>
+        </div>
+
+        <div className="receipt-row">
+          <div className="receipt-row-label">Towards:</div>
+          <div className="receipt-row-value">
+            <div className="receipt-towards-headline">
+              <strong>
+                {isFullSinglePayment
+                  ? `Full Payment against Sales Invoice #${receipt.invoiceNumber}`
+                  : isFinalSettlement
+                    ? `Final Balance Payment against Sales Invoice #${receipt.invoiceNumber}`
+                    : `Partial Payment against Sales Invoice #${receipt.invoiceNumber}`}
+              </strong>
+              <span className={`receipt-settlement-tag ${remainingAfter > 0.005 ? 'partial' : 'settled'}`}>
+                {remainingAfter > 0.005 ? 'Part Paid' : 'Settled'}
+              </span>
+            </div>
+            <div className="receipt-invoice-breakdown">
+              <span>FY {invoiceFy}{receipt.invoiceDate ? ` · Bill Dated ${formatDate(receipt.invoiceDate)}` : ''}</span>
+              <span>Bill Total: <b>{currency(invoiceTotal)}</b></span>
+              {paidBefore > 0 && <span>Paid Earlier: <b>{currency(paidBefore)}</b></span>}
+            </div>
+          </div>
+        </div>
+
+        <div className="receipt-row">
+          <div className="receipt-row-label">Payment Mode:</div>
+          <div className="receipt-row-value receipt-mode-value">
+            <span className={`receipt-mode-pill mode-${receipt.method.toLowerCase()}`}>
+              {receipt.method.toUpperCase()}
+            </span>
+            {(receipt.reference || receipt.remarks) && (
+              <span className="receipt-ref-text">
+                {receipt.reference && <>Ref: <strong>{receipt.reference}</strong></>}
+                {receipt.reference && receipt.remarks && ' · '}
+                {receipt.remarks}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="receipt-bottom-row">
+        <div className={`receipt-amount-card ${remainingAfter > 0.005 ? 'has-balance' : 'is-settled'}`}>
+          <small>AMOUNT RECEIVED</small>
+          <strong>{currency(receipt.amount)}</strong>
+          {remainingAfter > 0.005 ? (
+            <div className="receipt-remaining-line pending">
+              Remaining Balance on Invoice #{receipt.invoiceNumber}: <b>{currency(remainingAfter)}</b>
+              {currentOutstanding !== remainingAfter && currentOutstanding <= 0.005 && (
+                <span className="receipt-now-settled"> (Later settled in full)</span>
+              )}
+            </div>
+          ) : (
+            <div className="receipt-remaining-line cleared">
+              ✓ Invoice #{receipt.invoiceNumber} settled in full · Nil balance remaining
+            </div>
+          )}
+        </div>
+
+        <div className="receipt-signatory">
+          <strong className="receipt-for-company">For {companyName}</strong>
+          <div className="receipt-sign-space" />
+          <div className="receipt-sign-line" />
+          <span>Authorised Signatory</span>
+        </div>
+      </div>
+
+      <footer className="receipt-footer-band">
+        {thanksSentence} Computer-generated {receipt.method.toLowerCase()} receipt from {companyName}.
+      </footer>
     </article>
   </div>
 }
@@ -1895,6 +3248,7 @@ function ReportPreview({ report, onClose, onSavePdf, onPrintPreview, onOpenPrint
   const received = isSales ? report.invoices.reduce((sum, invoice) => sum + invoice.receivedAmount, 0) : 0
   const outstanding = isSales ? report.invoices.reduce((sum, invoice) => sum + invoice.outstanding, 0) : 0
   const balance = !isSales ? (report.entries.at(-1)?.balance ?? 0) : 0
+  const companyLogo = resolveAssetUrl(report.settings?.logoData, koshadhyakshaLogoUrl)
 
   return <div className="preview-overlay">
     <div className="preview-toolbar">
@@ -1910,16 +3264,20 @@ function ReportPreview({ report, onClose, onSavePdf, onPrintPreview, onOpenPrint
       </div>
     </div>
     <article className={`print-report-sheet ${isSales ? 'report-sales' : ''}`}>
+      <div className="report-accent-strip" />
       <header className="report-sheet-header">
-        <div>
-          <h1>{report.businessName}</h1>
-          {report.settings?.businessAddress && <p>{report.settings.businessAddress}</p>}
-          {report.settings?.businessMobile && <p>Mobile: {report.settings.businessMobile}</p>}
+        <div className="report-brand-left">
+          <div className="report-logo-box"><img src={companyLogo} alt={report.businessName} /></div>
+          <div>
+            <h1>{report.businessName}</h1>
+            {report.settings?.businessAddress && <p>{report.settings.businessAddress}</p>}
+            {report.settings?.businessMobile && <p>Mobile No.: {report.settings.businessMobile}</p>}
+          </div>
         </div>
         <div className="report-sheet-meta">
           <strong>{isSales ? 'SALES REGISTER' : 'PARTY STATEMENT'}</strong>
           {!isSales && <span>Party: {report.customerName}</span>}
-          {!isSales && report.customer?.mobile && <span>Mobile: {report.customer.mobile}</span>}
+          {!isSales && report.customer?.mobile && <span>Mobile No.: {report.customer.mobile}</span>}
           <span>Generated: {formatDate(today())}</span>
         </div>
       </header>
@@ -1927,29 +3285,32 @@ function ReportPreview({ report, onClose, onSavePdf, onPrintPreview, onOpenPrint
       {isSales ? (
         <table className="print-items">
           <thead>
-            <tr><th>Invoice</th><th>Date</th><th>FY</th><th>Customer</th><th className="num-col">Invoice Amount</th><th className="num-col">Received</th><th className="num-col">Outstanding</th><th>Status</th></tr>
+            <tr><th>Date</th><th>Bill #</th><th>FY</th><th>Customer &amp; GSTIN</th><th>Items Sold</th><th className="num-col">Qty</th><th className="num-col">Sales Value</th><th className="num-col">Realized</th><th className="num-col">Due</th></tr>
           </thead>
           <tbody>
             {report.invoices.map((invoice) => (
               <tr key={invoice.id}>
-                <td><strong>#{invoice.invoiceNumber}</strong></td>
                 <td>{formatDate(invoice.invoiceDate)}</td>
+                <td><strong>#{invoice.invoiceNumber}</strong></td>
                 <td>{invoice.financialYear}</td>
-                <td><strong>{invoice.partyName}</strong></td>
+                <td>
+                  <strong>{invoice.partyName}</strong>
+                  {invoice.gstNumber && <div style={{ fontSize: '10px', color: '#64748b' }}>GSTIN: {invoice.gstNumber}</div>}
+                </td>
+                <td>{invoice.itemSummary || `${invoice.itemCount ?? 0} item(s)`}</td>
+                <td className="num-col">{(invoice.totalQuantity ?? 0).toLocaleString('en-IN')}</td>
                 <td className="num-col">{currency(invoice.totalAmount)}</td>
                 <td className="num-col">{currency(invoice.receivedAmount)}</td>
                 <td className="num-col">{currency(invoice.outstanding)}</td>
-                <td>{invoice.status}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={4}>TOTAL · {report.invoices.length} invoices</td>
+              <td colSpan={6}>TOTAL · {report.invoices.length} invoices</td>
               <td className="num-col">{currency(total)}</td>
               <td className="num-col">{currency(received)}</td>
               <td className="num-col">{currency(outstanding)}</td>
-              <td />
             </tr>
           </tfoot>
         </table>
@@ -1976,6 +3337,11 @@ function ReportPreview({ report, onClose, onSavePdf, onPrintPreview, onOpenPrint
           <div className="report-closing-bar">Closing Balance: <strong>{currency(balance)}</strong></div>
         </>
       )}
+
+      <footer className="report-footer-band">
+        <span>{isSales ? 'Sales Register Summary' : `Party Ledger · ${report.customerName}`}</span>
+        <span>Computer-generated report from {report.businessName} · Koshadhyaksha</span>
+      </footer>
     </article>
   </div>
 }
@@ -2140,14 +3506,17 @@ function HistoryModal({ customer, data, onClose }: { customer: Customer; data: C
 
 function ShortcutsModal({ onClose }: { onClose: () => void }) {
   return (
-    <Modal title="Quick Billing Tips" subtitle="Keyboard & workflow shortcuts" onClose={onClose} wide={false}>
+    <Modal title="Quick Billing Tips & Shortcuts" subtitle="Koshadhyaksha keyboard & workflow guide" onClose={onClose} wide={false}>
       <div className="modal-form">
         <div className="shortcut-list">
-          <div><span>Close any open dialog</span><kbd>Esc</kbd></div>
+          <div><span>Create new invoice</span><kbd>Ctrl + N</kbd></div>
+          <div><span>Record customer receipt</span><kbd>Ctrl + Shift + R</kbd></div>
+          <div><span>Add new customer</span><kbd>Ctrl + Shift + C</kbd></div>
+          <div><span>Switch pages (Dashboard to Settings)</span><kbd>Ctrl + 1 … 7 / ,</kbd></div>
+          <div><span>Print or Export active bill / report</span><kbd>Ctrl + P</kbd></div>
+          <div><span>Back up SQLite database</span><kbd>Ctrl + B</kbd></div>
           <div><span>Add next item line inside Rate field</span><kbd>Enter</kbd></div>
-          <div><span>Move across Item Name, Qty, Unit & Rate</span><kbd>Tab</kbd></div>
-          <div><span>Fast Cash Billing</span><strong>Select Paid · Cash when creating invoice</strong></div>
-          <div><span>Export crisp A4 PDF</span><strong>Preview → Save PDF</strong></div>
+          <div><span>Smart Item Master search</span><strong>Type typos or related words (e.g. fenyl, bartan)</strong></div>
         </div>
         <div className="modal-actions"><button type="button" className="btn btn-primary" onClick={onClose}>Got it</button></div>
       </div>
@@ -2163,11 +3532,11 @@ function filterInvoices(invoices: Invoice[], filters: SalesFilters): Invoice[] {
     && (!filters.status || invoice.status === filters.status))
 }
 
-function ConfirmModal({ title, description, onCancel, onConfirm }: { title: string; description: string; onCancel: () => void; onConfirm: () => void }) {
-  return <Modal title={title} onClose={onCancel} wide={false}><div className="confirm-content"><span className="confirm-icon"><Trash2 size={20} /></span><p>{description}</p><div className="modal-actions"><button className="btn btn-outline" onClick={onCancel}>Cancel</button><button className="btn btn-danger" onClick={onConfirm}>Delete customer</button></div></div></Modal>
+function ConfirmModal({ title, description, confirmLabel = 'Delete', onCancel, onConfirm }: { title: string; description: string; confirmLabel?: string; onCancel: () => void; onConfirm: () => void }) {
+  return <Modal title={title} onClose={onCancel} wide={false}><div className="confirm-content"><span className="confirm-icon"><Trash2 size={20} /></span><p>{description}</p><div className="modal-actions"><button className="btn btn-outline" onClick={onCancel}>Cancel</button><button className="btn btn-danger" onClick={onConfirm}>{confirmLabel}</button></div></div></Modal>
 }
 
-function Modal({ title, subtitle = 'SAS Billing · Local data', onClose, wide, children }: { title: string; subtitle?: string; onClose: () => void; wide: boolean; children: React.ReactNode }) {
+function Modal({ title, subtitle = 'Koshadhyaksha · Local data', onClose, wide, children }: { title: string; subtitle?: string; onClose: () => void; wide: boolean; children: React.ReactNode }) {
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', closeOnEscape)

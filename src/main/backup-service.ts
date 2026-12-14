@@ -17,6 +17,13 @@ function isSameFile(left: string, right: string): boolean {
   return resolve(left).toLocaleLowerCase() === resolve(right).toLocaleLowerCase()
 }
 
+function removeSqliteSidecars(dbFile: string): void {
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = `${dbFile}${suffix}`
+    if (existsSync(sidecar)) rmSync(sidecar, { force: true })
+  }
+}
+
 export function validateBackup(file: string): void {
   const check = new Database(file, { readonly: true, fileMustExist: true })
   try {
@@ -41,8 +48,19 @@ export function validateBackup(file: string): void {
     if (missingTables.length) throw new Error(`Database is missing required tables: ${missingTables.join(', ')}`)
 
     const version = check.prepare('SELECT MAX(version) AS version FROM schema_migrations').get() as { version: number | null }
-    if (version.version !== 1) {
+    if (version.version == null || !Number.isInteger(version.version) || version.version < 1 || version.version > 4) {
       throw new Error(`Unsupported database schema version: ${String(version.version)}`)
+    }
+    if (version.version >= 2) {
+      const hasProducts = check.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='products'").get()
+      if (!hasProducts) throw new Error('Database is missing required tables: products')
+      const productCols = new Set(
+        (check.pragma('table_info("products")') as { name: string }[]).map((column) => column.name),
+      )
+      const missingProductCols = ['id', 'item_name', 'unit', 'rate', 'deleted_at'].filter((c) => !productCols.has(c))
+      if (missingProductCols.length) {
+        throw new Error(`Database table "products" is missing required columns: ${missingProductCols.join(', ')}`)
+      }
     }
     const foreignKeyErrors = check.pragma('foreign_key_check') as unknown[]
     if (foreignKeyErrors.length) throw new Error(`Database contains ${foreignKeyErrors.length} broken relationship(s)`)
@@ -71,7 +89,7 @@ export async function restoreDatabaseBackup(source: string): Promise<string> {
   const id = randomUUID()
   const stagedPath = join(dirname(livePath), `sas-billing-restore-${id}.sqlite`)
   const previousPath = join(dirname(livePath), `sas-billing-previous-${id}.sqlite`)
-  const recoveryPath = join(dirname(livePath), `SAS-Billing-Before-Restore-${new Date().toISOString().replace(/[:.]/g, '-')}-${id.slice(0, 8)}.sqlite`)
+  const recoveryPath = join(dirname(livePath), `Koshadhyaksha-Before-Restore-${new Date().toISOString().replace(/[:.]/g, '-')}-${id.slice(0, 8)}.sqlite`)
   let currentMoved = false
   let replacementInstalled = false
   let databaseClosed = false
@@ -85,6 +103,8 @@ export async function restoreDatabaseBackup(source: string): Promise<string> {
 
     closeDatabase()
     databaseClosed = true
+    removeSqliteSidecars(livePath)
+    removeSqliteSidecars(stagedPath)
     renameSync(livePath, previousPath)
     currentMoved = true
     renameSync(stagedPath, livePath)
@@ -96,12 +116,14 @@ export async function restoreDatabaseBackup(source: string): Promise<string> {
     return recoveryPath
   } catch (error) {
     if (databaseClosed) closeDatabase()
+    removeSqliteSidecars(livePath)
     if (replacementInstalled && existsSync(livePath)) rmSync(livePath, { force: true })
     if (currentMoved && existsSync(previousPath)) renameSync(previousPath, livePath)
     if (databaseClosed && existsSync(livePath)) initializeDatabase()
     if (existsSync(recoveryPath)) rmSync(recoveryPath, { force: true })
     throw error
   } finally {
+    removeSqliteSidecars(stagedPath)
     if (existsSync(stagedPath)) rmSync(stagedPath, { force: true })
   }
 }

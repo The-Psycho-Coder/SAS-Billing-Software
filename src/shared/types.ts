@@ -21,6 +21,20 @@ export interface Customer extends CustomerInput {
   lastPaymentDate: string | null
 }
 
+export interface ProductInput {
+  id?: number
+  itemName: string
+  category: string
+  unit: string
+  rate: number
+}
+
+export interface Product extends ProductInput {
+  id: number
+  createdAt: string
+  updatedAt: string
+}
+
 export interface InvoiceItemInput {
   itemName: string
   quantity: number
@@ -34,6 +48,7 @@ export interface InvoiceInput {
   invoiceDate: string
   items: InvoiceItemInput[]
   notes: string
+  autoAddNewItems?: boolean
 }
 
 export interface InvoiceItem extends InvoiceItemInput {
@@ -58,6 +73,20 @@ export interface Invoice {
   notes: string
   createdAt?: string
   items: InvoiceItem[]
+  itemCount?: number
+  totalQuantity?: number
+  itemSummary?: string
+  autoAddedItems?: string[]
+}
+
+export interface SalesItemSummary {
+  itemName: string
+  category: string
+  unit: string
+  invoiceCount: number
+  totalQuantity: number
+  avgRate: number
+  totalRevenue: number
 }
 
 export interface ReceiptInput {
@@ -81,6 +110,16 @@ export interface Receipt {
   method: PaymentMethod
   reference: string
   remarks: string
+  createdAt?: string
+  customerAddress?: string
+  customerMobile?: string
+  customerGst?: string
+  invoiceFinancialYear?: string
+  invoiceDate?: string
+  invoiceTotal?: number
+  paidBeforeReceipt?: number
+  remainingAfterReceipt?: number
+  currentOutstanding?: number
 }
 
 export interface SalesFilters {
@@ -144,6 +183,21 @@ export interface PrintPageOptions {
   landscape?: boolean
 }
 
+export type MenuAction =
+  | 'new-invoice'
+  | 'new-receipt'
+  | 'new-customer'
+  | 'nav-dashboard'
+  | 'nav-customers'
+  | 'nav-items'
+  | 'nav-invoices'
+  | 'nav-sales'
+  | 'nav-receipts'
+  | 'nav-statement'
+  | 'nav-settings'
+  | 'backup'
+  | 'print-active'
+
 export interface SasApi {
   dashboard(): Promise<DashboardData>
   customers(search?: string): Promise<Customer[]>
@@ -151,10 +205,16 @@ export interface SasApi {
   deleteCustomer(id: number): Promise<void>
   restoreCustomer(id: number): Promise<void>
   customerHistory(id: number): Promise<CustomerHistory>
+  products(search?: string): Promise<Product[]>
+  saveProduct(input: ProductInput): Promise<Product>
+  saveProductsBulk(inputs: ProductInput[], updateExisting?: boolean): Promise<{ created: number; updated: number }>
+  deleteProduct(id: number): Promise<void>
+  restoreProduct(id: number): Promise<void>
   invoices(filters?: SalesFilters): Promise<Invoice[]>
   invoice(id: number): Promise<Invoice>
   saveInvoice(input: InvoiceInput): Promise<Invoice>
   recentItems(): Promise<string[]>
+  salesItemSummary(filters?: SalesFilters): Promise<SalesItemSummary[]>
   receipts(): Promise<Receipt[]>
   saveReceipt(input: ReceiptInput): Promise<Receipt>
   statement(customerId: number, from?: string, to?: string): Promise<StatementEntry[]>
@@ -172,4 +232,5 @@ export interface SasApi {
   openPath(path: string): Promise<string>
   getPrinters(): Promise<PrinterInfo[]>
   printPage(options?: PrintPageOptions): Promise<boolean>
+  onMenuAction(callback: (action: MenuAction) => void): () => void
 }

@@ -2,8 +2,8 @@
   "name": "sas-billing",
   "version": "3.0.0",
   "private": true,
-  "author": "SAS",
-  "description": "Offline-first billing and receivables management for SAS",
+  "author": "Kush Raval",
+  "description": "Koshadhyaksha — Offline-first billing and receivables management",
   "main": "out/main/index.js",
   "scripts": {
     "postinstall": "electron-builder install-app-deps",
@@ -42,11 +42,11 @@
   },
   "build": {
     "appId": "com.sas.billing",
-    "productName": "SAS Billing",
-    "icon": "build/sas-billing-icon.ico",
+    "productName": "Koshadhyaksha",
+    "icon": "build/koshadhyaksha-icon.ico",
     "directories": { "output": "release" },
-    "files": ["out/**/*", "build/sas-billing-icon.png", "package.json"],
-    "win": { "target": "nsis", "artifactName": "SAS Billing Tool 3.0.${ext}" },
+    "files": ["out/**/*", "build/koshadhyaksha-icon.png", "package.json"],
+    "win": { "target": "nsis", "artifactName": "Koshadhyaksha.${ext}" },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
